@@ -72,6 +72,8 @@
   .dot.blocked { background: var(--warn); }
   .agent b { font-weight: 650; }
   .agent .meta { color: var(--ink2); font-size: 12px; }
+  .quiet { color: var(--ink2); font-size: 12px; }
+  .alert { display: inline-block; background: var(--warn); color: #0b0b0b; border-radius: 6px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
   .agent .act { font-size: 13px; margin-top: 3px; overflow-wrap: anywhere; }
   .q { padding: 8px 10px; border-radius: 8px; background: var(--chip); margin-top: 8px; font-size: 14px; }
   .q:first-of-type { margin-top: 0; }
@@ -133,6 +135,9 @@ const ST = {
 };
 const AG = { working: "working", idle: "idle", done: "finished", blocked: "needs approval", unknown: "unknown", absent: "not running" };
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const mins = m => m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${Math.floor(m / 1440)} days`;
+const quiet = a => a.quiet == null || (a.quiet < 5 && !a.too_quiet) ? "" :
+  `<div><span class="${a.too_quiet ? "alert" : "quiet"}">quiet for ${a.quiet_exact ? "" : "at least "}${mins(a.quiet)}</span></div>`;
 const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
 
 function render(d) {
@@ -159,7 +164,8 @@ function render(d) {
     <div class="tile hero"><div class="k">Overall</div>
       <div class="v">${all.length ? pct(done, all.length) + "%" : "—"}</div>
       <div class="s">${done} of ${all.length} tasks done</div>
-      <div class="bar"><b style="width:${pct(done, all.length)}%"></b></div></div>
+      <div class="bar"><b style="width:${pct(done, all.length)}%"></b></div>
+      ${d.plan && g.plan_stale ? `<div class="s" style="margin-top:8px"><span class="alert" title="docs/progress.json has not changed since then">plan not updated for ${g.plan_lag} commits</span></div>` : ""}</div>
     <div class="tile"><div class="k">Now</div><div class="v" title="${esc(current.title)}">${esc(current.title.replace(/^(Stage|Этап) \d+\.\s*/, ""))}</div>
       <div class="s">${esc(current.title.match(/^(Stage|Этап) \d+/)?.[0] || "")}</div></div>
     <div class="tile"><div class="k">Commits</div><div class="v">${g.total ?? "?"}</div>
@@ -185,7 +191,7 @@ function render(d) {
   document.getElementById("agents").innerHTML = ag.length ? ag.map(a => `
     <div class="agent"><span class="dot ${esc(a.status)}"></span><div>
       <b>${esc(a.name)}</b> <span class="lbl">${AG[a.status] || esc(a.status)}</span>
-      <div class="meta">${esc(a.model)} · ${esc(a.role)}</div>
+      <div class="meta">${esc(a.model)} · ${esc(a.role)}</div>${quiet(a)}
       ${a.last ? `<div class="act">${esc(a.last)}</div>` : ""}</div></div>`).join("")
     : `<div class="sub">no agents (herdr not answering)</div>`;
 
@@ -211,7 +217,8 @@ async function tabs() {
     if (!current && list.length) { current = list[0].id; tick(); }
     document.getElementById("tabs").innerHTML = list.map(p => `<a href="#${esc(encodeURIComponent(p.id))}" class="${p.id === current ? "on" : ""}">
       ${p.working ? '<i class="w"></i>' : ""}${esc(p.title)}<span class="pc">${p.has_plan ? pct(p.done, p.total) + "%" : ""}</span>
-      ${p.waiting ? `<span class="wait">${p.waiting}</span>` : ""}</a>`).join("");
+      ${p.waiting ? `<span class="wait" title="waiting for you">${p.waiting}</span>` : ""}
+      ${p.plan_stale || p.too_quiet ? `<span class="wait" title="${[p.too_quiet ? "an agent is quiet for too long" : "", p.plan_stale ? "the plan is behind the commits" : ""].filter(Boolean).join(", ")}">!</span>` : ""}</a>`).join("");
   } catch (e) {}
 }
 addEventListener("hashchange", () => { current = fromHash(); tabs(); tick(); });

@@ -76,6 +76,63 @@ class PanelTest(unittest.TestCase):
         self.assertEqual([x["id"] for x in o], ["p"])
         self.assertEqual(o[0]["waiting"], 1)
 
+    def commit(self, msg, *files):
+        for f in files:
+            (self.proj / f).parent.mkdir(parents=True, exist_ok=True)
+            with open(self.proj / f, "a", encoding="utf-8") as h:
+                h.write(" ")
+        subprocess.run(["git", "add", "-A"], cwd=self.proj, check=True, capture_output=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", msg, "--allow-empty"],
+                       cwd=self.proj, check=True, capture_output=True)
+
+    def test_plan_lag_counts_commits_since_the_plan_changed(self):
+        self.assertEqual(server.plan_lag(self.proj), 0)
+        for i in range(3):
+            self.commit(f"work {i}", "code.txt")
+        g = server.git_info(server.projects()["p"])
+        self.assertEqual((g["plan_lag"], g["plan_stale"]), (3, True))
+        plan = self.proj / "docs" / "progress.json"
+        with open(plan, "a", encoding="utf-8") as h:
+            h.write("\n")  # edited, not committed yet: up to date
+        os.utime(plan, (2_000_000_000, 2_000_000_000))
+        self.assertEqual(server.plan_lag(self.proj), 0)
+        os.utime(plan, (1, 1))
+        self.assertEqual(server.plan_lag(self.proj), 4)
+        self.commit("plan updated", "docs/progress.json")
+        self.assertEqual(server.plan_lag(self.proj), 0)
+
+    def test_quiet_agent(self):
+        p = server.projects()["p"]
+        server._seen.clear()
+        server.note_screen("x", "a", 1000)
+        self.assertEqual(server.quiet_info(p, "x", "working", 1000 + 60 * 30), {"quiet": 30, "quiet_exact": False, "too_quiet": True})
+        server.note_screen("x", "a", 2000)  # same screen
+        self.assertEqual(server._seen["x"]["since"], 1000)
+        server.note_screen("x", "b", 3000)
+        self.assertEqual(server.quiet_info(p, "x", "working", 3000 + 60 * 5), {"quiet": 5, "quiet_exact": True, "too_quiet": False})
+        late = 3000 + 60 * 60
+        self.assertFalse(server.quiet_info(p, "x", "idle", late)["too_quiet"])  # nothing in progress: may rest
+        f = self.proj / "docs" / "progress.json"
+        f.write_text(f.read_text(encoding="utf-8").replace('"todo"', '"doing"'), encoding="utf-8")
+        self.assertTrue(server.quiet_info(p, "x", "idle", late)["too_quiet"])   # a task is in progress and nobody works
+        self.assertFalse(server.quiet_info(p, "x", "idle", late, someone_works=True)["too_quiet"])
+
+    def test_dependencies_are_linked_not_copied_and_survive(self):
+        dep = self.proj / "node_modules" / "dep"
+        dep.mkdir(parents=True)
+        (dep / "index.js").write_text("x")
+        (self.proj / ".gitignore").write_text("node_modules\n")
+        self.commit("ignore")
+        (self.tmp / "secret").mkdir()
+        look = "import os,sys; sys.exit(0 if os.path.exists('node_modules/dep/index.js') and not os.path.lexists('secret') else 1)"
+        p = {**server.projects()["p"], "tests": ["python3", "-c", look]}
+        self.assertFalse(server.tests_info(p)["ok"])
+        res = server.tests_info({**p, "test_links": ["node_modules", "../secret", "/etc", ".", "docs", 5]})
+        self.assertTrue(res["ok"])
+        self.assertTrue((dep / "index.js").exists())                                    # cleaning up removed the link only
+        self.assertTrue((self.proj / "docs" / "progress.json").exists())
+        self.assertNotIn("cmd", server.public(res))
+
 
 if __name__ == "__main__":
     unittest.main()

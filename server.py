@@ -15,6 +15,9 @@ from urllib.parse import parse_qs, urlsplit
 HERE = Path(__file__).resolve().parent
 _cache = {}
 _test_locks = {}
+_seen = {}             # agent name -> {"hash", "since", "exact"}: when its screen last changed
+QUIET_MIN = 20         # minutes without a change on the screen before the panel points at an agent
+PLAN_LAG = 3           # commits without a plan update before the panel points at the plan
 PORT = 8791
 
 def config_file():
@@ -54,36 +57,65 @@ def git_info(p):
     total = run(["git", "rev-list", "--count", "HEAD"], r).stdout.strip()
     dirty = [l for l in run(["git", "status", "--porcelain"], r).stdout.splitlines() if l]
     head = run(["git", "rev-parse", "--short", "HEAD"], r).stdout.strip()
-    return {"commits": commits, "total": int(total or 0), "uncommitted": len(dirty), "head": head}
+    lag = plan_lag(r)
+    return {"commits": commits, "total": int(total or 0), "uncommitted": len(dirty), "head": head,
+            "plan_lag": lag, "plan_stale": lag >= number(p, "plan_lag", PLAN_LAG)}
+
+def number(p, key, default):
+    v = p.get(key)
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else default
+
+def plan_lag(root):
+    """Commits made since docs/progress.json was last touched: work went on, the plan did not."""
+    rel = "docs/progress.json"
+    if not (root / rel).is_file(): return 0
+    count = lambda *a: int(run(["git", "rev-list", "--count", "--no-merges", *a], root).stdout.strip() or 0)
+    touched = run(["git", "log", "-1", "--format=%H", "--", rel], root).stdout.strip()
+    edited = run(["git", "status", "--porcelain", "--ignored", "--", rel], root).stdout.strip()
+    if edited or not touched:                               # not committed (yet, or ignored on purpose): trust the file's own time
+        return count("HEAD", f"--since=@{int((root / rel).stat().st_mtime)}")
+    return count(touched + "..HEAD")
 
 def tests_info(p):
     """The project's tests on a clean copy of HEAD (agents' unfinished files must not decide the result). Once per commit."""
     cmd = p.get("tests")
     if not cmd: return None
+    links = p.get("test_links") or []
     head = run(["git", "rev-parse", "HEAD"], p["path"]).stdout.strip()
     key = "tests:" + p["id"]
     with _test_locks.setdefault(p["id"], threading.Lock()):  # one run per project at a time
         hit = _cache.get(key)
-        if hit and hit[1].get("head") == head and hit[1].get("cmd") == cmd: return hit[1]
+        if hit and hit[1].get("head") == head and hit[1].get("cmd") == [cmd, links]: return hit[1]
         tmp = tempfile.mkdtemp(prefix="panel-tests-")
         try:
             arc = subprocess.run(["git", "archive", head], cwd=p["path"], capture_output=True, timeout=60)
             ex = subprocess.run(["tar", "-x", "-C", tmp], input=arc.stdout, capture_output=True, timeout=60) if arc.returncode == 0 else arc
             if not head or arc.returncode != 0 or ex.returncode != 0:
-                res = {"head": head, "cmd": cmd, "ok": False, "pass": 0, "fail": 0, "total": 0, "ran": time.strftime("%H:%M"),
+                res = {"head": head, "cmd": [cmd, links], "ok": False, "pass": 0, "fail": 0, "total": 0, "ran": time.strftime("%H:%M"),
                        "tail": "could not make a clean copy of HEAD"}
             else:
+                link_deps(p["path"], Path(tmp), links)
                 try:
                     r = run(cmd, tmp, timeout=180); out = r.stdout + r.stderr
                 except subprocess.TimeoutExpired:  # its message would show the command line
                     r = subprocess.CompletedProcess(cmd, 1); out = "tests timed out after 180 s"
                 # Node's spec reporter prints "ℹ pass 3", its TAP reporter "# pass 3"
                 num = lambda k: int((re.findall(r"^(?:ℹ|#) %s (\d+)" % k, out, re.M) or ["0"])[-1])
-                res = {"head": head, "cmd": cmd, "ok": r.returncode == 0, "pass": num("pass"), "fail": num("fail"), "total": num("tests"),
+                res = {"head": head, "cmd": [cmd, links], "ok": r.returncode == 0, "pass": num("pass"), "fail": num("fail"), "total": num("tests"),
                        "ran": time.strftime("%H:%M"), "tail": out.strip().splitlines()[-1][:160] if out.strip() else ""}
         finally: shutil.rmtree(tmp, ignore_errors=True)
         _cache[key] = (time.time(), res)
         return res
+
+def link_deps(root, copy, links):
+    """Installed dependencies are not in git, so a clean copy has none: link them (node_modules, .venv) from the
+    working folder instead of installing again. Only existing folders inside the project, never over a committed file."""
+    copy = copy.resolve()
+    for rel in links:
+        if not isinstance(rel, str): continue
+        src, dst = root / rel, copy / rel
+        if inside(root, rel) and src.is_dir() and src.resolve() != root and inside(copy, str(Path(rel).parent)) and not os.path.lexists(dst):
+            dst.symlink_to(src.resolve(), target_is_directory=True)
 
 def site_info(p):
     s = p.get("site")
@@ -123,15 +155,49 @@ def last_action(pane):
 def herdr_agents():
     return json.loads(run(["herdr", "agent", "list"], HERE, timeout=8).stdout)["result"]["agents"]
 
+def note_screen(name, text, now):
+    """Remember when an agent's screen last changed. Only a hash is kept, never the text."""
+    h, old = hashlib.sha256(text.encode()).hexdigest(), _seen.get(name)
+    if old is None: _seen[name] = {"hash": h, "since": now, "exact": False}   # quiet for at least this long
+    elif old["hash"] != h: _seen[name] = {"hash": h, "since": now, "exact": True}
+
+def watch_screens():
+    """Once: look at every configured agent's screen."""
+    names = {n for p in projects().values() for n in (p.get("agents") or {})}
+    listed = cached("herdr", 4, herdr_agents)
+    live = {a.get("name"): a for a in listed if isinstance(a, dict)} if isinstance(listed, list) else {}
+    for name in names:
+        if name not in live: _seen.pop(name, None); continue
+        r = run(["herdr", "agent", "read", live[name]["pane_id"], "--source", "visible"], HERE, timeout=8)
+        if r.returncode == 0: note_screen(name, r.stdout, time.time())
+
+def watch_forever(every=20):
+    while True:
+        try: watch_screens()
+        except Exception: pass                              # no herdr, a broken config: the panel itself goes on
+        time.sleep(every)
+
+def quiet_info(p, name, status, now, someone_works=False):
+    """Minutes of silence, and whether to point at it. An idle agent is fine while a colleague works or nothing is in progress."""
+    seen = _seen.get(name)
+    if not seen or status == "absent": return {}
+    minutes = int((now - seen["since"]) // 60)
+    plan = plan_info(p, None) or {}
+    open_work = any(t.get("status") == "doing" for st in plan.get("stages", []) for t in st["tasks"])
+    return {"quiet": minutes, "quiet_exact": seen["exact"],
+            "too_quiet": minutes >= number(p, "quiet_minutes", QUIET_MIN) and (status in ("working", "blocked", "unknown") or (open_work and not someone_works))}
+
 def agents_info(p):
     want = p.get("agents") or {}
     if not want: return []
     listed = cached("herdr", 4, herdr_agents)
     live = {a.get("name"): a for a in listed if isinstance(a, dict)} if isinstance(listed, list) else {}
+    busy = any((live.get(n) or {}).get("agent_status") == "working" for n in want)
     res = []
     for name, info in want.items():
         a = live.get(name)
-        res.append({"name": name, "status": a.get("agent_status") if a else "absent", "role": info.get("role", ""), "model": info.get("model", ""),
+        state = a.get("agent_status") if a else "absent"
+        res.append({**quiet_info(p, name, state, time.time(), busy), "name": name, "status": state, "role": info.get("role", ""), "model": info.get("model", ""),
                     "title": a.get("terminal_title_stripped", "") if a else "",
                     "last": cached("last:" + name, 10, lambda: last_action(a["pane_id"])) if a and a.get("agent") == "codex" else ""})
     return res
@@ -178,7 +244,9 @@ def overview():
         out.append({"id": pid, "title": p["title"], "has_plan": bool(tasks), "done": sum(t.get("status") == "done" for t in tasks), "total": len(tasks),
                     "waiting": sum(t.get("status") == "waiting" for t in tasks) + len((plan or {}).get("questions", []) if isinstance(plan, dict) else []),
                     "working": sum(a.get("status") == "working" for a in ag) if isinstance(ag, list) else 0,
-                    "uncommitted": g.get("uncommitted", 0) if isinstance(g, dict) else 0})
+                    "uncommitted": g.get("uncommitted", 0) if isinstance(g, dict) else 0,
+                    "plan_stale": bool(g.get("plan_stale")) if isinstance(g, dict) else False,
+                    "too_quiet": sum(bool(a.get("too_quiet")) for a in ag) if isinstance(ag, list) else 0})
     return out
 
 class H(BaseHTTPRequestHandler):
@@ -206,4 +274,5 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
     print(f"panel: http://127.0.0.1:{PORT}/  (projects from {config_file()})", flush=True)
+    threading.Thread(target=watch_forever, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

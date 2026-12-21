@@ -9,6 +9,8 @@ I run several agents per project in parallel. Reading their terminals to underst
 - **Plan**: stages and tasks with owner and status (`done`, `doing`, `todo`, `waiting`, `blocked`), overall percent, the current stage.
 - **Waiting for you**: tasks with status `waiting` and open questions, also as a badge on the project tab.
 - **Agents**: if you run agents in [herdr](https://herdr.dev), shows which are working, idle or waiting for approval, and the last action of Codex agents.
+- **Quiet agents**: how long an agent's screen has not changed. It is highlighted when the agent says it is working (or needs approval), or when a task is in progress and nobody works on it. The panel looks every 20 seconds and keeps only a hash of the screen, never the text.
+- **Forgotten plan**: a mark when there are new commits but `docs/progress.json` has not been touched since. That is usually an agent that did the work and forgot to say so.
 - **Git**: latest commits and uncommitted files.
 - **Tests**: runs the project's test command on a clean copy of `HEAD` once per commit, so half-written files of a busy agent do not decide the result.
 - **Site**: whether it answers, and whether it serves the latest version (file hash or deployed commit).
@@ -44,6 +46,7 @@ To start it with your session, see `projects-panel.service` (systemd user servic
       "subtitle": "shop.example.com · catalogue and checkout",
       "root": "~/Projects/shop",
       "tests": ["npm", "test"],
+      "test_links": ["node_modules"],
       "site": {"url": "https://shop.example.com/", "check": "hash", "dir": "site", "files": ["index.html", "app.js"]},
       "agents": {"shop-claude": {"role": "backend, deploy", "model": "Claude"}, "shop-codex": {"role": "frontend", "model": "Codex"}}
     }
@@ -52,6 +55,8 @@ To start it with your session, see `projects-panel.service` (systemd user servic
 ```
 
 - `tests`: any command as a list, run on a clean copy of the committed `HEAD`; with Node's test runner (spec or TAP output) the panel shows "N of M", otherwise pass or fail by exit code.
+- `test_links`: folders that are not in git but the tests need, like `node_modules` or `.venv`. The clean copy is `git archive HEAD` in a temporary folder, deleted right after the run; these folders are linked into it from your working copy, so nothing is installed again or copied. They are the real folders: tests that write into them change your working copy, and they match its lockfile, not necessarily the one in `HEAD`.
+- `plan_lag` (default 3): commits without a plan update before the panel marks the plan. `quiet_minutes` (default 20): silence before it marks an agent.
 - `site.check`: `up` (answers at all), `hash` (the listed files on the site are byte-identical to `dir/` in the repo), or `commit` with `"deployed_file": "host:/path/to/file-with-commit-hash"` read over ssh.
 - `agents`: herdr agent names. Without herdr the panel works, the agents card just says so.
 

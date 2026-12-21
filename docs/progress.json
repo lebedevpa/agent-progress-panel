@@ -9,14 +9,16 @@
     ]},
     {"id": "s2", "title": "Stage 2. Publish", "tasks": [
       {"id": "s2-readme", "title": "README, progress.json format, rules for agents", "owner": "claude", "status": "done"},
-      {"id": "s2-go", "title": "Make the repository public", "owner": "human", "status": "waiting"}
+      {"id": "s2-go", "title": "Make the repository public", "owner": "human", "status": "done"}
     ]},
-    {"id": "s3", "title": "Stage 3. Ideas", "tasks": [
-      {"id": "s3-tmux", "title": "Agent status without herdr (tmux, plain process list)", "owner": "agent", "status": "todo"},
-      {"id": "s3-theme", "title": "Dark theme", "owner": "agent", "status": "todo"}
+    {"id": "s3", "title": "Stage 3. From the first feedback", "tasks": [
+      {"id": "s3-quiet", "title": "Show how long an agent has been quiet", "owner": "claude", "status": "done"},
+      {"id": "s3-lag", "title": "Mark a plan that is behind the commits", "owner": "claude", "status": "done"},
+      {"id": "s3-deps", "title": "Link node_modules into the clean test copy", "owner": "claude", "status": "done"}
+    ]},
+    {"id": "s4", "title": "Stage 4. Ideas", "tasks": [
+      {"id": "s4-tmux", "title": "Agent status without herdr (tmux, plain process list)", "owner": "agent", "status": "todo"}
     ]}
   ],
-  "questions": [
-    {"stage": "s2", "text": "Public name and description of the repository: ok as they are?"}
-  ]
+  "questions": []
 }
