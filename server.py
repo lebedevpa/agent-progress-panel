@@ -73,7 +73,10 @@ def tests_info(p):
                 res = {"head": head, "cmd": cmd, "ok": False, "pass": 0, "fail": 0, "total": 0, "ran": time.strftime("%H:%M"),
                        "tail": "could not make a clean copy of HEAD"}
             else:
-                r = run(cmd, tmp, timeout=180); out = r.stdout + r.stderr
+                try:
+                    r = run(cmd, tmp, timeout=180); out = r.stdout + r.stderr
+                except subprocess.TimeoutExpired:  # its message would show the command line
+                    r = subprocess.CompletedProcess(cmd, 1); out = "tests timed out after 180 s"
                 # Node's spec reporter prints "ℹ pass 3", its TAP reporter "# pass 3"
                 num = lambda k: int((re.findall(r"^(?:ℹ|#) %s (\d+)" % k, out, re.M) or ["0"])[-1])
                 res = {"head": head, "cmd": cmd, "ok": r.returncode == 0, "pass": num("pass"), "fail": num("fail"), "total": num("tests"),
@@ -186,9 +189,13 @@ class H(BaseHTTPRequestHandler):
         # Only this computer's browser: a page from elsewhere could reach 127.0.0.1 by DNS rebinding.
         if self.headers.get("Host", "") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"):
             return self.send(403, b"forbidden host", "text/plain")
-        if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):  # other sites' pages may not read it
-            return self.send(403, b"cross-site request", "text/plain")
         u = urlsplit(self.path)
+        own = {f"http://{h}" for h in (f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}")}
+        page = u.path in ("/", "/index.html") and self.headers.get("Sec-Fetch-Mode") == "navigate"  # following a link is fine
+        site = self.headers.get("Sec-Fetch-Site", "none")
+        origin = self.headers.get("Origin")
+        if not page and (site not in ("none", "same-origin") or (origin is not None and origin not in own)):
+            return self.send(403, b"cross-site request", "text/plain")  # other sites' pages may not read the API
         if u.path == "/api/projects": return self.send(200, json.dumps(overview(), ensure_ascii=False).encode(), "application/json; charset=utf-8")
         if u.path == "/api/status":
             s = status((parse_qs(u.query).get("p") or [""])[0])
