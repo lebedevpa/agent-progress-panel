@@ -4,7 +4,7 @@
   "stages": [
     {"id": "s1", "title": "Stage 1. Panel", "tasks": [
       {"id": "s1-server", "title": "Server: plan, git, tests, site, herdr agents", "owner": "claude", "status": "done"},
-      {"id": "s1-page", "title": "Page: tabs, tiles, stages, agents, commits", "owner": "codex", "status": "done"},
+      {"id": "s1-page", "title": "Page: tabs, tiles, stages, agents, commits", "owner": "claude", "status": "done"},
       {"id": "s1-tests", "title": "Tests for config and plan reading", "owner": "claude", "status": "done"}
     ]},
     {"id": "s2", "title": "Stage 2. Publish", "tasks": [
