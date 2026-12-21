@@ -159,7 +159,11 @@ def status(pid):
     site = cached("site:" + pid, 60, lambda: site_info(p))
     return {"now": time.strftime("%d.%m.%Y %H:%M:%S"), "project": {k: p.get(k) for k in ("id", "title", "subtitle")},
             "plan": cached("plan:" + pid, 3, lambda: plan_info(p, site)), "agents": cached("agents:" + pid, 4, lambda: agents_info(p)),
-            "git": cached("git:" + pid, 4, lambda: git_info(p)), "tests": cached("tests_wrap:" + pid, 10, lambda: tests_info(p)), "site": site}
+            "git": cached("git:" + pid, 4, lambda: git_info(p)), "tests": public(cached("tests_wrap:" + pid, 10, lambda: tests_info(p))), "site": site}
+
+def public(tests):
+    """Test results without the command line (it may carry tokens or paths)."""
+    return {k: v for k, v in tests.items() if k != "cmd"} if isinstance(tests, dict) else tests
 
 def overview():
     out = []
@@ -182,6 +186,8 @@ class H(BaseHTTPRequestHandler):
         # Only this computer's browser: a page from elsewhere could reach 127.0.0.1 by DNS rebinding.
         if self.headers.get("Host", "") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"):
             return self.send(403, b"forbidden host", "text/plain")
+        if self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"):  # other sites' pages may not read it
+            return self.send(403, b"cross-site request", "text/plain")
         u = urlsplit(self.path)
         if u.path == "/api/projects": return self.send(200, json.dumps(overview(), ensure_ascii=False).encode(), "application/json; charset=utf-8")
         if u.path == "/api/status":
