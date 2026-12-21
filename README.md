@@ -13,7 +13,9 @@ I run several agents per project in parallel. Reading their terminals to underst
 - **Tests**: runs the project's test command on a clean copy of `HEAD` once per commit, so half-written files of a busy agent do not decide the result.
 - **Site**: whether it answers, and whether it serves the latest version (file hash or deployed commit).
 
-Python 3 standard library only, one file of server code, one HTML page. Listens on `127.0.0.1` only and only reads your projects.
+Python 3.8+ standard library only, one file of server code, one HTML page; uses `git` and `tar`, and `ssh` only for the `commit` site check. Listens on `127.0.0.1` only, answers only to `127.0.0.1`/`localhost` as the host, and only reads your projects.
+
+**Tests run project code.** A project's `tests` command runs with your user's rights, like running it by hand. Add `tests` only for repositories you trust.
 
 ## Start
 
@@ -49,7 +51,7 @@ To start it with your session, see `projects-panel.service` (systemd user servic
 }
 ```
 
-- `tests`: any command; with Node's test runner the panel shows "N of M", otherwise pass or fail by exit code.
+- `tests`: any command as a list, run on a clean copy of the committed `HEAD`; with Node's test runner (spec or TAP output) the panel shows "N of M", otherwise pass or fail by exit code.
 - `site.check`: `up` (answers at all), `hash` (the listed files on the site are byte-identical to `dir/` in the repo), or `commit` with `"deployed_file": "host:/path/to/file-with-commit-hash"` read over ssh.
 - `agents`: herdr agent names. Without herdr the panel works, the agents card just says so.
 

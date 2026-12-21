@@ -59,6 +59,23 @@ class PanelTest(unittest.TestCase):
         plan = json.loads((ROOT / "docs" / "progress.json").read_text(encoding="utf-8"))
         self.assertTrue(all(t["status"] in {"done", "doing", "todo", "waiting", "blocked"} for s in plan["stages"] for t in s["tasks"]))
 
+    def test_auto_file_cannot_point_outside(self):
+        plan = json.loads((self.proj / "docs" / "progress.json").read_text(encoding="utf-8"))
+        plan["stages"][0]["tasks"][1]["auto"] = "file:../projects.json"  # exists, but outside the project
+        (self.proj / "docs" / "progress.json").write_text(json.dumps(plan), encoding="utf-8")
+        tasks = server.status("p")["plan"]["stages"][0]["tasks"]
+        self.assertEqual(tasks[1]["status"], "todo")
+
+    def test_broken_entries_and_null_questions(self):
+        cfg = {"projects": [{"title": "no id"}, {"id": "p", "root": "proj"}]}
+        (self.tmp / "projects.json").write_text(json.dumps(cfg), encoding="utf-8")
+        plan = json.loads((self.proj / "docs" / "progress.json").read_text(encoding="utf-8"))
+        plan["questions"] = None
+        (self.proj / "docs" / "progress.json").write_text(json.dumps(plan), encoding="utf-8")
+        o = server.overview()
+        self.assertEqual([x["id"] for x in o], ["p"])
+        self.assertEqual(o[0]["waiting"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

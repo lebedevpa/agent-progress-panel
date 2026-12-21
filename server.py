@@ -7,13 +7,15 @@ and whether its site answers or carries the latest commit. Serves on 127.0.0.1 o
 
     python3 server.py [PORT]          # default 8791; projects from ./projects.json (or $PANEL_CONFIG)
 """
-import hashlib, json, os, re, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import hashlib, json, os, re, shlex, shutil, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 _cache = {}
+_test_locks = {}
+PORT = 8791
 
 def config_file():
     env = os.environ.get("PANEL_CONFIG")
@@ -24,8 +26,14 @@ def config_file():
 def projects():
     cfg = config_file()
     data = json.loads(cfg.read_text(encoding="utf-8"))
-    for p in data["projects"]: p["path"] = (cfg.parent / os.path.expanduser(p["root"])).resolve()
-    return {p["id"]: p for p in data["projects"]}
+    out = {}
+    for p in data.get("projects") or []:
+        if not isinstance(p, dict) or not p.get("id") or not p.get("root"):
+            continue  # a broken entry must not hide the other projects
+        p.setdefault("title", p["id"])
+        p["path"] = (cfg.parent / os.path.expanduser(p["root"])).resolve()
+        out[p["id"]] = p
+    return out
 
 def cached(key, ttl, fn):
     now = time.time(); hit = _cache.get(key)
@@ -52,20 +60,27 @@ def tests_info(p):
     """The project's tests on a clean copy of HEAD (agents' unfinished files must not decide the result). Once per commit."""
     cmd = p.get("tests")
     if not cmd: return None
-    head = (git_info(p) or {}).get("head", "")
-    hit = _cache.get("tests:" + p["id"])
-    if hit and hit[1].get("head") == head: return hit[1]
-    tmp = tempfile.mkdtemp(prefix="panel-tests-")
-    try:
-        arc = subprocess.run(["git", "archive", "HEAD"], cwd=p["path"], capture_output=True, timeout=60).stdout
-        subprocess.run(["tar", "-x", "-C", tmp], input=arc, timeout=60)
-        r = run(cmd, tmp, timeout=180); out = r.stdout + r.stderr
-        num = lambda k: int((re.findall(r"ℹ %s (\d+)" % k, out) or ["0"])[-1])
-        res = {"head": head, "ok": r.returncode == 0, "pass": num("pass"), "fail": num("fail"), "total": num("tests"),
-               "ran": time.strftime("%H:%M"), "tail": out.strip().splitlines()[-1][:160] if out.strip() else ""}
-    finally: shutil.rmtree(tmp, ignore_errors=True)
-    _cache["tests:" + p["id"]] = (time.time(), res)
-    return res
+    head = run(["git", "rev-parse", "HEAD"], p["path"]).stdout.strip()
+    key = "tests:" + p["id"]
+    with _test_locks.setdefault(p["id"], threading.Lock()):  # one run per project at a time
+        hit = _cache.get(key)
+        if hit and hit[1].get("head") == head and hit[1].get("cmd") == cmd: return hit[1]
+        tmp = tempfile.mkdtemp(prefix="panel-tests-")
+        try:
+            arc = subprocess.run(["git", "archive", head], cwd=p["path"], capture_output=True, timeout=60)
+            ex = subprocess.run(["tar", "-x", "-C", tmp], input=arc.stdout, capture_output=True, timeout=60) if arc.returncode == 0 else arc
+            if not head or arc.returncode != 0 or ex.returncode != 0:
+                res = {"head": head, "cmd": cmd, "ok": False, "pass": 0, "fail": 0, "total": 0, "ran": time.strftime("%H:%M"),
+                       "tail": "could not make a clean copy of HEAD"}
+            else:
+                r = run(cmd, tmp, timeout=180); out = r.stdout + r.stderr
+                # Node's spec reporter prints "ℹ pass 3", its TAP reporter "# pass 3"
+                num = lambda k: int((re.findall(r"^(?:ℹ|#) %s (\d+)" % k, out, re.M) or ["0"])[-1])
+                res = {"head": head, "cmd": cmd, "ok": r.returncode == 0, "pass": num("pass"), "fail": num("fail"), "total": num("tests"),
+                       "ran": time.strftime("%H:%M"), "tail": out.strip().splitlines()[-1][:160] if out.strip() else ""}
+        finally: shutil.rmtree(tmp, ignore_errors=True)
+        _cache[key] = (time.time(), res)
+        return res
 
 def site_info(p):
     s = p.get("site")
@@ -83,16 +98,18 @@ def site_info(p):
         for name in s.get("files", []):
             c, live = fetch(s["url"] + name); local = p["path"] / s.get("dir", ".") / name
             same = same and c == 200 and local.exists() and hashlib.sha256(live).digest() == hashlib.sha256(local.read_bytes()).digest()
-        out["deployed"] = same
+        out["deployed"] = same and bool(s.get("files"))
     elif s["check"] == "commit":
         host, path = s["deployed_file"].split(":", 1)
-        r = run(["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", host, "cat " + path], p["path"], timeout=15)
+        if not re.fullmatch(r"[A-Za-z0-9._@-]+", host): raise ValueError("bad deployed_file host")
+        r = run(["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", "--", host, "cat " + shlex.quote(path)], p["path"], timeout=15)
         dep = r.stdout.strip().split()[0] if r.returncode == 0 and r.stdout.strip() else ""
         out["deployed_commit"] = dep
-        if dep:
-            behind = run(["git", "rev-list", "--count", dep + "..HEAD"], p["path"]).stdout.strip()
+        if dep and re.fullmatch(r"[0-9a-f]{7,40}", dep):
+            full = run(["git", "rev-parse", "--verify", "--quiet", dep + "^{commit}"], p["path"]).stdout.strip()
+            behind = run(["git", "rev-list", "--count", dep + "..HEAD"], p["path"]).stdout.strip() if full else ""
             out["behind"] = int(behind) if behind.isdigit() else None
-            out["deployed"] = out["behind"] == 0
+            out["deployed"] = bool(full) and full == run(["git", "rev-parse", "HEAD"], p["path"]).stdout.strip()
     return out
 
 def last_action(pane):
@@ -116,14 +133,23 @@ def agents_info(p):
                     "last": cached("last:" + name, 10, lambda: last_action(a["pane_id"])) if a and a.get("agent") == "codex" else ""})
     return res
 
+def inside(root, rel):
+    """True if rel exists inside root (no absolute paths, ../ or symlinks out)."""
+    path = (root / rel).resolve()
+    return path.exists() and (path == root or root in path.parents)
+
 def plan_info(p, site):
     f = p["path"] / "docs" / "progress.json"
-    if not f.exists(): return None
+    if not inside(p["path"], "docs/progress.json"): return None
     plan = json.loads(f.read_text(encoding="utf-8"))
+    if not isinstance(plan, dict): return None
+    plan["stages"] = [st for st in (plan.get("stages") or []) if isinstance(st, dict)]
+    for st in plan["stages"]: st["tasks"] = [t for t in (st.get("tasks") or []) if isinstance(t, dict)]
+    plan["questions"] = plan.get("questions") or []
     for st in plan.get("stages", []):
         for t in st.get("tasks", []):
             auto = t.get("auto", "")
-            if auto.startswith("file:") and (p["path"] / auto[5:]).exists(): t["status"] = "done"
+            if auto.startswith("file:") and inside(p["path"], auto[5:]): t["status"] = "done"
             elif auto == "deployed" and isinstance(site, dict) and site.get("deployed"): t["status"] = "done"
     return plan
 
@@ -153,6 +179,9 @@ class H(BaseHTTPRequestHandler):
     def send(self, code, body, ctype):
         self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(body)
     def do_GET(self):
+        # Only this computer's browser: a page from elsewhere could reach 127.0.0.1 by DNS rebinding.
+        if self.headers.get("Host", "") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"):
+            return self.send(403, b"forbidden host", "text/plain")
         u = urlsplit(self.path)
         if u.path == "/api/projects": return self.send(200, json.dumps(overview(), ensure_ascii=False).encode(), "application/json; charset=utf-8")
         if u.path == "/api/status":
@@ -162,6 +191,6 @@ class H(BaseHTTPRequestHandler):
         self.send(404, b"not found", "text/plain")
 
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
-    print(f"panel: http://127.0.0.1:{port}/  (projects from {config_file()})", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+    PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
+    print(f"panel: http://127.0.0.1:{PORT}/  (projects from {config_file()})", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

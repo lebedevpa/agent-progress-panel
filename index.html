@@ -120,8 +120,10 @@
 </div>
 
 <script>
-const OWNER = { opus: "Opus", claude: "Claude", codex: "Codex", astra: "Astra", fable: "Fable", human: "You", pavel: "You", agent: "Agent" };
-let current = location.hash.slice(1);
+const OWNER = { opus: "Opus", claude: "Claude", codex: "Codex", astra: "Astra", fable: "Fable", human: "You", agent: "Agent" };
+const fromHash = () => { try { return decodeURIComponent(location.hash.slice(1)); } catch (e) { return location.hash.slice(1); } };
+let current = fromHash();
+let seq = 0;
 const ST = {
   done:    ["✓", "done"],
   doing:   ["•", "in progress"],
@@ -137,7 +139,7 @@ function render(d) {
   document.getElementById("ptitle").textContent = d.project.title;
   document.getElementById("psub").textContent = d.project.subtitle || "";
   document.title = d.project.title + " · progress";
-  const plan = d.plan && d.plan.stages ? d.plan : { stages: [{ id: "none", title: "No plan yet", tasks: [] }], questions: [] };
+  const plan = d.plan && d.plan.stages && d.plan.stages.length ? d.plan : { stages: [{ id: "none", title: "No plan yet", tasks: [] }], questions: [] };
   const stages = plan.stages;
   const all = stages.flatMap(s => s.tasks);
   const done = all.filter(t => t.status === "done").length;
@@ -187,7 +189,8 @@ function render(d) {
       ${a.last ? `<div class="act">${esc(a.last)}</div>` : ""}</div></div>`).join("")
     : `<div class="sub">no agents (herdr not answering)</div>`;
 
-  const qs = plan.questions || [];
+  const waiting = stages.flatMap(st => st.tasks.filter(x => x.status === "waiting").map(x => ({ stage: st.id, text: x.title })));
+  const qs = [...waiting, ...(plan.questions || [])];
   document.getElementById("questions").innerHTML = qs.length ? qs.map(q => {
     const st = stages.find(x => x.id === q.stage);
     return `<div class="q"><span class="lbl">${esc(st ? st.title : "")}</span>${esc(q.text)}</div>`;
@@ -206,17 +209,22 @@ async function tabs() {
   try {
     const list = await (await fetch("/api/projects", { cache: "no-store" })).json();
     if (!current && list.length) { current = list[0].id; tick(); }
-    document.getElementById("tabs").innerHTML = list.map(p => `<a href="#${esc(p.id)}" class="${p.id === current ? "on" : ""}">
+    document.getElementById("tabs").innerHTML = list.map(p => `<a href="#${esc(encodeURIComponent(p.id))}" class="${p.id === current ? "on" : ""}">
       ${p.working ? '<i class="w"></i>' : ""}${esc(p.title)}<span class="pc">${p.has_plan ? pct(p.done, p.total) + "%" : ""}</span>
       ${p.waiting ? `<span class="wait">${p.waiting}</span>` : ""}</a>`).join("");
   } catch (e) {}
 }
-addEventListener("hashchange", () => { current = location.hash.slice(1); tabs(); tick(); });
+addEventListener("hashchange", () => { current = fromHash(); tabs(); tick(); });
 async function tick() {
+  const mine = ++seq, asked = current;
   try {
-    const r = await fetch("/api/status?p=" + encodeURIComponent(current), { cache: "no-store" });
-    render(await r.json());
+    const r = await fetch("/api/status?p=" + encodeURIComponent(asked), { cache: "no-store" });
+    const d = await r.json();
+    if (mine !== seq || asked !== current) return; // a newer request or another tab took over
+    if (!d) return;
+    render(d);
   } catch (e) {
+    if (mine !== seq) return;
     const live = document.getElementById("live");
     live.className = "sub live off";
     live.querySelector("span").textContent = "panel server not answering";
