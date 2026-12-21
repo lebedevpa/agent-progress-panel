@@ -129,6 +129,7 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(server.tests_info(p)["ok"])
         res = server.tests_info({**p, "test_links": ["node_modules", "../secret", "/etc", ".", "docs", 5]})
         self.assertTrue(res["ok"])
+        self.assertTrue(server.tests_info({**p, "test_links": "node_modules"})["ok"])
         self.assertTrue((dep / "index.js").exists())                                    # cleaning up removed the link only
         self.assertTrue((self.proj / "docs" / "progress.json").exists())
         self.assertNotIn("cmd", server.public(res))

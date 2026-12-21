@@ -81,6 +81,7 @@ def tests_info(p):
     cmd = p.get("tests")
     if not cmd: return None
     links = p.get("test_links") or []
+    if not isinstance(links, list): links = [links]         # "node_modules" without brackets is an easy slip
     head = run(["git", "rev-parse", "HEAD"], p["path"]).stdout.strip()
     key = "tests:" + p["id"]
     with _test_locks.setdefault(p["id"], threading.Lock()):  # one run per project at a time
@@ -165,7 +166,8 @@ def watch_screens():
     """Once: look at every configured agent's screen."""
     names = {n for p in projects().values() for n in (p.get("agents") or {})}
     listed = cached("herdr", 4, herdr_agents)
-    live = {a.get("name"): a for a in listed if isinstance(a, dict)} if isinstance(listed, list) else {}
+    if not isinstance(listed, list): return                  # herdr did not answer: that says nothing about the agents
+    live = {a.get("name"): a for a in listed if isinstance(a, dict)}
     for name in names:
         if name not in live: _seen.pop(name, None); continue
         r = run(["herdr", "agent", "read", live[name]["pane_id"], "--source", "visible"], HERE, timeout=8)
