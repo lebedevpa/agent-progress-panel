@@ -1,0 +1,13 @@
+# systemd user service: cp projects-panel.service ~/.config/systemd/user/ && systemctl --user enable --now projects-panel
+# Adjust the path to where you cloned the repository.
+[Unit]
+Description=Agent progress panel (127.0.0.1:8791)
+
+[Service]
+ExecStart=/usr/bin/python3 %h/agent-progress-panel/server.py 8791
+# Only if you use herdr with a named session:
+# Environment=HERDR_SOCKET_PATH=%h/.config/herdr/sessions/<session>/herdr.sock
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

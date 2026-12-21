@@ -1,0 +1,22 @@
+{
+  "updated": "2026-12-21",
+  "note": "Plan of this repository, shown by the panel itself. Statuses: done, doing, todo, waiting (waits for the human), blocked.",
+  "stages": [
+    {"id": "s1", "title": "Stage 1. Panel", "tasks": [
+      {"id": "s1-server", "title": "Server: plan, git, tests, site, herdr agents", "owner": "claude", "status": "done"},
+      {"id": "s1-page", "title": "Page: tabs, tiles, stages, agents, commits", "owner": "codex", "status": "done"},
+      {"id": "s1-tests", "title": "Tests for config and plan reading", "owner": "claude", "status": "done"}
+    ]},
+    {"id": "s2", "title": "Stage 2. Publish", "tasks": [
+      {"id": "s2-readme", "title": "README, progress.json format, rules for agents", "owner": "claude", "status": "done"},
+      {"id": "s2-go", "title": "Make the repository public", "owner": "human", "status": "waiting"}
+    ]},
+    {"id": "s3", "title": "Stage 3. Ideas", "tasks": [
+      {"id": "s3-tmux", "title": "Agent status without herdr (tmux, plain process list)", "owner": "agent", "status": "todo"},
+      {"id": "s3-theme", "title": "Dark theme", "owner": "agent", "status": "todo"}
+    ]}
+  ],
+  "questions": [
+    {"stage": "s2", "text": "Public name and description of the repository: ok as they are?"}
+  ]
+}

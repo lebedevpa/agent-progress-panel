@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Agent progress panel: one local page with a tab per project worked on by AI coding agents.
+
+Everything is read live and only read: <root>/docs/progress.json (stages, tasks, statuses, questions),
+herdr (which agents run and what they do, optional), git, the project's tests on a clean copy of HEAD,
+and whether its site answers or carries the latest commit. Serves on 127.0.0.1 only.
+
+    python3 server.py [PORT]          # default 8791; projects from ./projects.json (or $PANEL_CONFIG)
+"""
+import hashlib, json, os, re, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+HERE = Path(__file__).resolve().parent
+_cache = {}
+
+def config_file():
+    env = os.environ.get("PANEL_CONFIG")
+    if env: return Path(os.path.expanduser(env))
+    own = HERE / "projects.json"
+    return own if own.exists() else HERE / "projects.example.json"
+
+def projects():
+    cfg = config_file()
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    for p in data["projects"]: p["path"] = (cfg.parent / os.path.expanduser(p["root"])).resolve()
+    return {p["id"]: p for p in data["projects"]}
+
+def cached(key, ttl, fn):
+    now = time.time(); hit = _cache.get(key)
+    if hit and now - hit[0] < ttl: return hit[1]
+    try: val = fn()
+    except Exception as e: val = {"error": str(e)[:200]}          # one broken source must not kill the panel
+    _cache[key] = (now, val)
+    return val
+
+def run(cmd, cwd, timeout=20):
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+def git_info(p):
+    r = p["path"]
+    if not (r / ".git").exists(): return {"error": "no git"}
+    log = run(["git", "log", "-n", "12", "--date=format:%d.%m %H:%M", "--format=%h\t%ad\t%s"], r).stdout
+    commits = [dict(zip(("hash", "date", "subject"), l.split("\t", 2))) for l in log.splitlines() if l]
+    total = run(["git", "rev-list", "--count", "HEAD"], r).stdout.strip()
+    dirty = [l for l in run(["git", "status", "--porcelain"], r).stdout.splitlines() if l]
+    head = run(["git", "rev-parse", "--short", "HEAD"], r).stdout.strip()
+    return {"commits": commits, "total": int(total or 0), "uncommitted": len(dirty), "head": head}
+
+def tests_info(p):
+    """The project's tests on a clean copy of HEAD (agents' unfinished files must not decide the result). Once per commit."""
+    cmd = p.get("tests")
+    if not cmd: return None
+    head = (git_info(p) or {}).get("head", "")
+    hit = _cache.get("tests:" + p["id"])
+    if hit and hit[1].get("head") == head: return hit[1]
+    tmp = tempfile.mkdtemp(prefix="panel-tests-")
+    try:
+        arc = subprocess.run(["git", "archive", "HEAD"], cwd=p["path"], capture_output=True, timeout=60).stdout
+        subprocess.run(["tar", "-x", "-C", tmp], input=arc, timeout=60)
+        r = run(cmd, tmp, timeout=180); out = r.stdout + r.stderr
+        num = lambda k: int((re.findall(r"ℹ %s (\d+)" % k, out) or ["0"])[-1])
+        res = {"head": head, "ok": r.returncode == 0, "pass": num("pass"), "fail": num("fail"), "total": num("tests"),
+               "ran": time.strftime("%H:%M"), "tail": out.strip().splitlines()[-1][:160] if out.strip() else ""}
+    finally: shutil.rmtree(tmp, ignore_errors=True)
+    _cache["tests:" + p["id"]] = (time.time(), res)
+    return res
+
+def site_info(p):
+    s = p.get("site")
+    if not s: return None
+    out = {"url": s["url"], "check": s["check"]}
+    ctx = ssl.create_default_context()
+    def fetch(url):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "panel"}), timeout=8, context=ctx) as r: return r.status, r.read()
+        except urllib.error.HTTPError as e: return e.code, b""
+    code, _ = fetch(s["url"])
+    out["code"] = code; out["up"] = code < 500               # 401 = alive behind its login
+    if s["check"] == "hash":
+        same = True
+        for name in s.get("files", []):
+            c, live = fetch(s["url"] + name); local = p["path"] / s.get("dir", ".") / name
+            same = same and c == 200 and local.exists() and hashlib.sha256(live).digest() == hashlib.sha256(local.read_bytes()).digest()
+        out["deployed"] = same
+    elif s["check"] == "commit":
+        host, path = s["deployed_file"].split(":", 1)
+        r = run(["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes", host, "cat " + path], p["path"], timeout=15)
+        dep = r.stdout.strip().split()[0] if r.returncode == 0 and r.stdout.strip() else ""
+        out["deployed_commit"] = dep
+        if dep:
+            behind = run(["git", "rev-list", "--count", dep + "..HEAD"], p["path"]).stdout.strip()
+            out["behind"] = int(behind) if behind.isdigit() else None
+            out["deployed"] = out["behind"] == 0
+    return out
+
+def last_action(pane):
+    text = run(["herdr", "agent", "read", pane, "--source", "recent-unwrapped", "--lines", "60"], HERE, timeout=8).stdout
+    acts = [l.strip().lstrip("•●⏺ ").strip() for l in text.splitlines() if l.strip()[:1] in "•●⏺" and not re.match(r"[•●⏺]\s*(Working|Tip)", l.strip())]
+    return acts[-1][:220] if acts else ""
+
+def herdr_agents():
+    return json.loads(run(["herdr", "agent", "list"], HERE, timeout=8).stdout)["result"]["agents"]
+
+def agents_info(p):
+    want = p.get("agents") or {}
+    if not want: return []
+    listed = cached("herdr", 4, herdr_agents)
+    live = {a.get("name"): a for a in listed if isinstance(a, dict)} if isinstance(listed, list) else {}
+    res = []
+    for name, info in want.items():
+        a = live.get(name)
+        res.append({"name": name, "status": a.get("agent_status") if a else "absent", "role": info.get("role", ""), "model": info.get("model", ""),
+                    "title": a.get("terminal_title_stripped", "") if a else "",
+                    "last": cached("last:" + name, 10, lambda: last_action(a["pane_id"])) if a and a.get("agent") == "codex" else ""})
+    return res
+
+def plan_info(p, site):
+    f = p["path"] / "docs" / "progress.json"
+    if not f.exists(): return None
+    plan = json.loads(f.read_text(encoding="utf-8"))
+    for st in plan.get("stages", []):
+        for t in st.get("tasks", []):
+            auto = t.get("auto", "")
+            if auto.startswith("file:") and (p["path"] / auto[5:]).exists(): t["status"] = "done"
+            elif auto == "deployed" and isinstance(site, dict) and site.get("deployed"): t["status"] = "done"
+    return plan
+
+def status(pid):
+    p = projects().get(pid)
+    if not p: return None
+    site = cached("site:" + pid, 60, lambda: site_info(p))
+    return {"now": time.strftime("%d.%m.%Y %H:%M:%S"), "project": {k: p.get(k) for k in ("id", "title", "subtitle")},
+            "plan": cached("plan:" + pid, 3, lambda: plan_info(p, site)), "agents": cached("agents:" + pid, 4, lambda: agents_info(p)),
+            "git": cached("git:" + pid, 4, lambda: git_info(p)), "tests": cached("tests_wrap:" + pid, 10, lambda: tests_info(p)), "site": site}
+
+def overview():
+    out = []
+    for pid, p in projects().items():
+        plan = cached("plan:" + pid, 3, lambda: plan_info(p, (_cache.get("site:" + pid) or (0, None))[1]))
+        tasks = [t for st in (plan or {}).get("stages", []) for t in st.get("tasks", [])] if isinstance(plan, dict) else []
+        ag = cached("agents:" + pid, 4, lambda: agents_info(p))
+        g = cached("git:" + pid, 4, lambda: git_info(p))
+        out.append({"id": pid, "title": p["title"], "has_plan": bool(tasks), "done": sum(t.get("status") == "done" for t in tasks), "total": len(tasks),
+                    "waiting": sum(t.get("status") == "waiting" for t in tasks) + len((plan or {}).get("questions", []) if isinstance(plan, dict) else []),
+                    "working": sum(a.get("status") == "working" for a in ag) if isinstance(ag, list) else 0,
+                    "uncommitted": g.get("uncommitted", 0) if isinstance(g, dict) else 0})
+    return out
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, body, ctype):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        u = urlsplit(self.path)
+        if u.path == "/api/projects": return self.send(200, json.dumps(overview(), ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        if u.path == "/api/status":
+            s = status((parse_qs(u.query).get("p") or [""])[0])
+            return self.send(200 if s else 404, json.dumps(s, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        if u.path in ("/", "/index.html"): return self.send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+        self.send(404, b"not found", "text/plain")
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
+    print(f"panel: http://127.0.0.1:{port}/  (projects from {config_file()})", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()

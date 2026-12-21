@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Projects · progress</title>
+<style>
+  :root {
+    --page: #f9f9f9; --card: #ffffff; --ink: #191919; --ink2: #666666; --line: #e7e7e7; --track: #eef0f3;
+    --accent: #257de0; --good: #0aac23; --good-text: #006c10; --warn: #fbb315; --crit: #dc3c3d;
+    --chip: #f1f2f4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0b0b0b; --card: #191919; --ink: #efefef; --ink2: #9c9c9c; --line: #303030; --track: #262626;
+      --accent: #338ced; --good: #0aac23; --good-text: #53c556; --chip: #242424;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 15px/1.45 -apple-system, "Segoe UI", system-ui, sans-serif; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 28px 24px 48px; }
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 28px; margin: 0; letter-spacing: -0.01em; }
+  .sub { color: var(--ink2); font-size: 13px; }
+  .live { display: inline-flex; align-items: center; gap: 6px; }
+  .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--good); display: inline-block; }
+  .live.off i { background: var(--crit); }
+
+  .tiles { display: grid; grid-template-columns: 1.4fr repeat(4, 1fr); gap: 12px; margin: 22px 0 18px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+  .tile .k { color: var(--ink2); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .tile .v { font-size: 22px; font-weight: 650; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .s { color: var(--ink2); font-size: 13px; margin-top: 2px; }
+  .hero .v { font-size: 40px; line-height: 1.1; }
+  .bar { height: 8px; background: var(--track); border-radius: 4px; overflow: hidden; margin-top: 10px; }
+  .bar > b { display: block; height: 100%; background: var(--accent); border-radius: 4px; transition: width .6s ease; }
+
+  .grid { display: grid; grid-template-columns: 1fr 360px; gap: 18px; align-items: start; }
+  .stages { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card h2 { font-size: 16px; margin: 0; }
+  .card h3 { font-size: 13px; margin: 0 0 10px; color: var(--ink2); text-transform: uppercase; letter-spacing: .04em; font-weight: 600; }
+  .stage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .stage-head .n { color: var(--ink2); font-size: 13px; white-space: nowrap; }
+  .stage.current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .tasks { list-style: none; margin: 12px 0 0; padding: 0; }
+  .tasks li { display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: center; padding: 6px 0;
+              border-top: 1px solid var(--line); font-size: 14px; }
+  .tasks li:first-child { border-top: 0; }
+  .ic { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+  .st-done .ic { background: var(--good); color: #fff; }
+  .st-done .t { color: var(--ink2); }
+  .st-doing .ic { background: var(--accent); color: #fff; animation: pulse 1.6s ease-in-out infinite; }
+  .st-todo .ic { border: 2px solid var(--line); }
+  .st-waiting .ic { background: var(--warn); color: #0b0b0b; }
+  .st-blocked .ic { background: var(--crit); color: #fff; }
+  .lbl { font-size: 12px; color: var(--ink2); }
+  .st-doing .lbl { color: var(--accent); font-weight: 600; }
+  .st-waiting .lbl { font-weight: 600; color: var(--ink); }
+  .chip { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--chip);
+          color: var(--ink2); margin-left: 6px; vertical-align: 1px; }
+  @keyframes pulse { 50% { opacity: .45; } }
+  @media (prefers-reduced-motion: reduce) { .st-doing .ic, .dot.working { animation: none; } }
+
+  .side { display: grid; gap: 14px; }
+  .agent { display: grid; grid-template-columns: 12px 1fr; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .agent:first-of-type { border-top: 0; padding-top: 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; background: var(--line); }
+  .dot.working { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+  .dot.done { background: var(--good); }
+  .dot.blocked { background: var(--warn); }
+  .agent b { font-weight: 650; }
+  .agent .meta { color: var(--ink2); font-size: 12px; }
+  .agent .act { font-size: 13px; margin-top: 3px; overflow-wrap: anywhere; }
+  .q { padding: 8px 10px; border-radius: 8px; background: var(--chip); margin-top: 8px; font-size: 14px; }
+  .q:first-of-type { margin-top: 0; }
+  .q .lbl { display: block; margin-bottom: 2px; }
+  .commits { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+  .commits li { padding: 6px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 74px 1fr; gap: 8px; }
+  .commits li:first-child { border-top: 0; padding-top: 0; }
+  .commits .d { color: var(--ink2); font-variant-numeric: tabular-nums; }
+  a { color: var(--accent); }
+  .ok { color: var(--good-text); font-weight: 600; }
+  .bad { color: var(--crit); font-weight: 600; }
+  nav.tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 18px; }
+  nav.tabs a { text-decoration: none; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 999px;
+               padding: 6px 12px; font-size: 14px; display: inline-flex; gap: 8px; align-items: center; }
+  nav.tabs a.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; font-weight: 650; }
+  nav.tabs .pc { color: var(--ink2); font-size: 12px; font-variant-numeric: tabular-nums; }
+  nav.tabs .w { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+  nav.tabs .wait { background: var(--warn); color: #0b0b0b; border-radius: 999px; font-size: 11px; padding: 0 6px; font-weight: 700; }
+  .empty { color: var(--ink2); }
+  @media (max-width: 1100px) { .tiles { grid-template-columns: repeat(3, 1fr); } .hero { grid-column: 1 / -1; } }
+  @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+  @media (max-width: 680px) { .stages { grid-template-columns: 1fr; } .tiles { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav class="tabs" id="tabs"></nav>
+  <header>
+    <div>
+      <h1 id="ptitle">…</h1>
+      <div class="sub" id="psub"></div>
+    </div>
+    <div class="sub live" id="live"><i></i><span>loading…</span></div>
+  </header>
+
+  <section class="tiles" id="tiles"></section>
+
+  <div class="grid">
+    <section class="stages" id="stages"></section>
+    <aside class="side">
+      <div class="card"><h3>Agents now</h3><div id="agents"></div></div>
+      <div class="card"><h3>Waiting for you</h3><div id="questions"></div></div>
+      <div class="card"><h3>Latest commits</h3><ul class="commits" id="commits"></ul></div>
+    </aside>
+  </div>
+</div>
+
+<script>
+const OWNER = { opus: "Opus", claude: "Claude", codex: "Codex", astra: "Astra", fable: "Fable", human: "You", pavel: "You", agent: "Agent" };
+let current = location.hash.slice(1);
+const ST = {
+  done:    ["✓", "done"],
+  doing:   ["•", "in progress"],
+  todo:    ["",  "to do"],
+  waiting: ["…", "waiting for you"],
+  blocked: ["!", "blocked"],
+};
+const AG = { working: "working", idle: "idle", done: "finished", blocked: "needs approval", unknown: "unknown", absent: "not running" };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
+
+function render(d) {
+  document.getElementById("ptitle").textContent = d.project.title;
+  document.getElementById("psub").textContent = d.project.subtitle || "";
+  document.title = d.project.title + " · progress";
+  const plan = d.plan && d.plan.stages ? d.plan : { stages: [{ id: "none", title: "No plan yet", tasks: [] }], questions: [] };
+  const stages = plan.stages;
+  const all = stages.flatMap(s => s.tasks);
+  const done = all.filter(t => t.status === "done").length;
+  const current = stages.find(s => s.tasks.some(t => t.status !== "done")) || stages[stages.length - 1];
+
+  const g = d.git || {}, t = d.tests || {}, s = d.site || {};
+  let siteV = d.site ? "no connection" : "no site", siteS = "";
+  if (s.up) {
+    if (s.check === "up") { siteV = "up"; siteS = "answers, code " + s.code; }
+    else if (s.deployed) { siteV = "up to date"; siteS = "same as the repo"; }
+    else if (s.check === "commit" && !s.deployed_commit) { siteV = "up"; siteS = "deploy not recorded yet"; }
+    else { siteV = "behind"; siteS = s.behind ? `repo is ${s.behind} commit(s) ahead` : "repo is newer"; }
+  }
+  const testsV = !d.tests ? "none" : t.total ? `${t.pass} of ${t.total}` : t.ok ? "pass" : "failed";
+  const testsS = !d.tests ? "" : (t.fail || !t.ok ? `<span class="bad">${t.fail ? "failed: " + t.fail : esc(t.tail)}</span>` : `<span class="ok">✓ all pass</span>`) + ` · ${esc(t.ran)}`;
+  document.getElementById("tiles").innerHTML = `
+    <div class="tile hero"><div class="k">Overall</div>
+      <div class="v">${all.length ? pct(done, all.length) + "%" : "—"}</div>
+      <div class="s">${done} of ${all.length} tasks done</div>
+      <div class="bar"><b style="width:${pct(done, all.length)}%"></b></div></div>
+    <div class="tile"><div class="k">Now</div><div class="v" title="${esc(current.title)}">${esc(current.title.replace(/^(Stage|Этап) \d+\.\s*/, ""))}</div>
+      <div class="s">${esc(current.title.match(/^(Stage|Этап) \d+/)?.[0] || "")}</div></div>
+    <div class="tile"><div class="k">Commits</div><div class="v">${g.total ?? "?"}</div>
+      <div class="s">${g.uncommitted ? `uncommitted files: ${g.uncommitted}` : "all committed"}</div></div>
+    <div class="tile"><div class="k">Tests</div><div class="v">${testsV}</div><div class="s">${testsS}</div></div>
+    <div class="tile"><div class="k">Site</div><div class="v">${siteV}</div>
+      <div class="s">${siteS}${s.url ? ` · <a href="${esc(s.url)}" target="_blank">open</a>` : ""}</div></div>`;
+
+  document.getElementById("stages").innerHTML = stages.map(st => {
+    const n = st.tasks.filter(x => x.status === "done").length;
+    return `<div class="card stage ${st === current ? "current" : ""}">
+      <div class="stage-head"><h2>${esc(st.title)}</h2><span class="n">${n} of ${st.tasks.length}</span></div>
+      <div class="bar"><b style="width:${pct(n, st.tasks.length)}%"></b></div>
+      <ul class="tasks">${st.tasks.map(x => {
+        const [ic, lb] = ST[x.status] || ST.todo;
+        return `<li class="st-${esc(x.status)}"><span class="ic">${ic}</span>
+          <span class="t">${esc(x.title)}<span class="chip">${esc(OWNER[x.owner] || x.owner)}</span></span>
+          <span class="lbl">${lb}</span></li>`;
+      }).join("")}</ul></div>`;
+  }).join("");
+
+  const ag = Array.isArray(d.agents) ? d.agents : [];
+  document.getElementById("agents").innerHTML = ag.length ? ag.map(a => `
+    <div class="agent"><span class="dot ${esc(a.status)}"></span><div>
+      <b>${esc(a.name)}</b> <span class="lbl">${AG[a.status] || esc(a.status)}</span>
+      <div class="meta">${esc(a.model)} · ${esc(a.role)}</div>
+      ${a.last ? `<div class="act">${esc(a.last)}</div>` : ""}</div></div>`).join("")
+    : `<div class="sub">no agents (herdr not answering)</div>`;
+
+  const qs = plan.questions || [];
+  document.getElementById("questions").innerHTML = qs.length ? qs.map(q => {
+    const st = stages.find(x => x.id === q.stage);
+    return `<div class="q"><span class="lbl">${esc(st ? st.title : "")}</span>${esc(q.text)}</div>`;
+  }).join("") : `<div class="sub">nothing</div>`;
+  if (!d.plan) document.getElementById("stages").innerHTML = `<div class="card"><h2>No plan yet</h2><p class="empty">This project has no docs/progress.json. Ask its agent to create one: stages, tasks, who does what, what is waiting for you.</p></div>`;
+
+  document.getElementById("commits").innerHTML = (g.commits || []).map(c =>
+    `<li><span class="d">${esc(c.date)}</span><span>${esc(c.subject)}</span></li>`).join("");
+
+  const live = document.getElementById("live");
+  live.className = "sub live";
+  live.querySelector("span").textContent = "updated " + d.now.split(" ")[1];
+}
+
+async function tabs() {
+  try {
+    const list = await (await fetch("/api/projects", { cache: "no-store" })).json();
+    if (!current && list.length) { current = list[0].id; tick(); }
+    document.getElementById("tabs").innerHTML = list.map(p => `<a href="#${esc(p.id)}" class="${p.id === current ? "on" : ""}">
+      ${p.working ? '<i class="w"></i>' : ""}${esc(p.title)}<span class="pc">${p.has_plan ? pct(p.done, p.total) + "%" : ""}</span>
+      ${p.waiting ? `<span class="wait">${p.waiting}</span>` : ""}</a>`).join("");
+  } catch (e) {}
+}
+addEventListener("hashchange", () => { current = location.hash.slice(1); tabs(); tick(); });
+async function tick() {
+  try {
+    const r = await fetch("/api/status?p=" + encodeURIComponent(current), { cache: "no-store" });
+    render(await r.json());
+  } catch (e) {
+    const live = document.getElementById("live");
+    live.className = "sub live off";
+    live.querySelector("span").textContent = "panel server not answering";
+  }
+}
+tabs(); tick();
+setInterval(tick, 5000);
+setInterval(tabs, 10000);
+</script>
+</body>
+</html>

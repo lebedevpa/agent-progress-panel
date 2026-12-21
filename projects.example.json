@@ -1,0 +1,16 @@
+{
+  "note": "Copy to projects.json and list your projects. root: the project folder (relative paths are relative to this file). Optional per project: agents (herdr agent names), tests (command run on a clean copy of HEAD), site (url + check: up | hash | commit).",
+  "projects": [
+    {
+      "id": "panel",
+      "title": "Agent progress panel",
+      "subtitle": "this repository, as an example",
+      "root": ".",
+      "tests": ["python3", "-m", "unittest", "discover", "-s", "tests", "-v"],
+      "agents": {
+        "panel-claude": { "role": "coordinator, backend, checks", "model": "Claude" },
+        "panel-codex": { "role": "frontend", "model": "Codex" }
+      }
+    }
+  ]
+}
