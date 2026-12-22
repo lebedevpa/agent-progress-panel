@@ -55,6 +55,7 @@ To start it with your session, see `projects-panel.service` (systemd user servic
 ```
 
 - `tests`: any command as a list, run on a clean copy of the committed `HEAD`; with Node's test runner (spec or TAP output) the panel shows "N of M", otherwise pass or fail by exit code.
+- Tests get 180 seconds and run one at a time for the whole panel. They run in their own process group: when the time is up, the command and everything it started are killed. A timeout or any other failure is remembered for that commit and tried again only on a new one, so a build that cannot finish in time (a cold Rust build, for example) is started once, not on every refresh.
 - `test_links`: folders that are not in git but the tests need, like `node_modules` or `.venv`. The clean copy is `git archive HEAD` in a temporary folder, deleted right after the run; these folders are linked into it from your working copy, so nothing is installed again or copied. They are the real folders: tests that write into them change your working copy, and they match its lockfile, not necessarily the one in `HEAD`.
 - `plan_lag` (default 3): commits without a plan update before the panel marks the plan. `quiet_minutes` (default 20): silence before it marks an agent.
 - `site.check`: `up` (answers at all), `hash` (the listed files on the site are byte-identical to `dir/` in the repo), or `commit` with `"deployed_file": "host:/path/to/file-with-commit-hash"` read over ssh.

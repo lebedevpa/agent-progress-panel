@@ -7,14 +7,15 @@ and whether its site answers or carries the latest commit. Serves on 127.0.0.1 o
 
     python3 server.py [PORT]          # default 8791; projects from ./projects.json (or $PANEL_CONFIG)
 """
-import hashlib, json, os, re, shlex, shutil, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import hashlib, json, os, re, shlex, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 _cache = {}
-_test_locks = {}
+_tests_gate = threading.Lock()   # one test run at a time for the whole panel: two builds side by side can take the machine
+TEST_TIMEOUT = 180     # seconds a project's tests may take
 _seen = {}             # agent name -> {"hash", "since", "exact"}: when its screen last changed
 QUIET_MIN = 20         # minutes without a change on the screen before the panel points at an agent
 PLAN_LAG = 3           # commits without a plan update before the panel points at the plan
@@ -48,6 +49,33 @@ def cached(key, ttl, fn):
 
 def run(cmd, cwd, timeout=20):
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+def run_group(cmd, cwd, timeout):
+    """Runs a project's tests as the head of their own process group and leaves nobody behind.
+
+    Returns (exit code, output); the exit code is None when the time ran out. A test command is rarely one process
+    (a wrapper starts a build tool, the tool starts compilers): on a timeout, and after a normal end too, the whole
+    group is killed, not just the process we started. Otherwise every later look at the page adds another orphaned build.
+    """
+    # The output goes to a file, not a pipe: a pipe stays open while any straggler holds it, and we would wait for them.
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        def kill_group(sig):
+            try: os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError): pass
+        try:
+            try: code = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                code = None
+                kill_group(signal.SIGTERM)
+                try: proc.wait(timeout=3)
+                except subprocess.TimeoutExpired: pass
+        finally:
+            kill_group(signal.SIGKILL)      # the rest of the family, after a timeout and after a normal end alike
+            try: proc.wait(timeout=10)
+            except subprocess.TimeoutExpired: pass
+        log.seek(0, os.SEEK_END); size = log.tell(); log.seek(max(0, size - 200_000))
+        return code, log.read().decode("utf-8", "replace")
 
 def git_info(p):
     r = p["path"]
@@ -84,29 +112,42 @@ def tests_info(p):
     if not isinstance(links, list): links = [links]         # "node_modules" without brackets is an easy slip
     head = run(["git", "rev-parse", "HEAD"], p["path"]).stdout.strip()
     key = "tests:" + p["id"]
-    with _test_locks.setdefault(p["id"], threading.Lock()):  # one run per project at a time
-        hit = _cache.get(key)
-        if hit and hit[1].get("head") == head and hit[1].get("cmd") == [cmd, links]: return hit[1]
+    same = lambda hit: hit and hit[1].get("head") == head and hit[1].get("cmd") == [cmd, links]
+    if same(_cache.get(key)): return _cache[key][1]
+    if not _tests_gate.acquire(blocking=False):             # a run is on (this project's or another's): say so and do not wait
+        return {"head": head, "cmd": [cmd, links], "ok": False, "pending": True, "pass": 0, "fail": 0, "total": 0, "ran": time.strftime("%H:%M"),
+                "tail": "waiting: tests run one at a time"}
+    try:
+        if same(_cache.get(key)): return _cache[key][1]
+        res = {"head": head, "cmd": [cmd, links], "ok": False, "pass": 0, "fail": 0, "total": 0}
         tmp = tempfile.mkdtemp(prefix="panel-tests-")
+        # Whatever happens below, the outcome is remembered for this commit: a failure that is not remembered
+        # is tried again on every look at the page.
         try:
             arc = subprocess.run(["git", "archive", head], cwd=p["path"], capture_output=True, timeout=60)
             ex = subprocess.run(["tar", "-x", "-C", tmp], input=arc.stdout, capture_output=True, timeout=60) if arc.returncode == 0 else arc
             if not head or arc.returncode != 0 or ex.returncode != 0:
-                res = {"head": head, "cmd": [cmd, links], "ok": False, "pass": 0, "fail": 0, "total": 0, "ran": time.strftime("%H:%M"),
-                       "tail": "could not make a clean copy of HEAD"}
+                res["tail"] = "could not make a clean copy of HEAD"
             else:
                 link_deps(p["path"], Path(tmp), links)
-                try:
-                    r = run(cmd, tmp, timeout=180); out = r.stdout + r.stderr
-                except subprocess.TimeoutExpired:  # its message would show the command line
-                    r = subprocess.CompletedProcess(cmd, 1); out = "tests timed out after 180 s"
-                # Node's spec reporter prints "ℹ pass 3", its TAP reporter "# pass 3"
-                num = lambda k: int((re.findall(r"^(?:ℹ|#) %s (\d+)" % k, out, re.M) or ["0"])[-1])
-                res = {"head": head, "cmd": [cmd, links], "ok": r.returncode == 0, "pass": num("pass"), "fail": num("fail"), "total": num("tests"),
-                       "ran": time.strftime("%H:%M"), "tail": out.strip().splitlines()[-1][:160] if out.strip() else ""}
-        finally: shutil.rmtree(tmp, ignore_errors=True)
-        _cache[key] = (time.time(), res)
+                code, out = run_group(cmd, tmp, TEST_TIMEOUT)
+                if code is None:
+                    res["tail"] = f"did not finish in {TEST_TIMEOUT} s, stopped; next try on a new commit"
+                else:
+                    # Node's spec reporter prints "ℹ pass 3", its TAP reporter "# pass 3"
+                    num = lambda k: int((re.findall(r"^(?:ℹ|#) %s (\d+)" % k, out, re.M) or ["0"])[-1])
+                    res.update(ok=code == 0, **{"pass": num("pass")}, fail=num("fail"), total=num("tests"),
+                               tail=out.strip().splitlines()[-1][:160] if out.strip() else "")
+        except OSError as e:                                # its message could show the command line
+            res["tail"] = f"could not start the tests ({type(e).__name__}); next try on a new commit"
+        except Exception as e:
+            res["tail"] = f"the test run broke ({type(e).__name__}); next try on a new commit"
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            res["ran"] = time.strftime("%H:%M")
+            _cache[key] = (time.time(), res)
         return res
+    finally: _tests_gate.release()
 
 def link_deps(root, copy, links):
     """Installed dependencies are not in git, so a clean copy has none: link them (node_modules, .venv) from the

@@ -158,7 +158,7 @@ function render(d) {
     else if (s.check === "commit" && !s.deployed_commit) { siteV = "up"; siteS = "deploy not recorded yet"; }
     else { siteV = "behind"; siteS = s.behind ? `repo is ${s.behind} commit(s) ahead` : "repo is newer"; }
   }
-  const testsV = !d.tests ? "none" : t.total ? `${t.pass} of ${t.total}` : t.ok ? "pass" : "failed";
+  const testsV = !d.tests ? "none" : t.pending ? "queued" : t.total ? `${t.pass} of ${t.total}` : t.ok ? "pass" : "failed";
   const testsS = !d.tests ? "" : (t.fail || !t.ok ? `<span class="bad">${t.fail ? "failed: " + t.fail : esc(t.tail)}</span>` : `<span class="ok">✓ all pass</span>`) + ` · ${esc(t.ran)}`;
   document.getElementById("tiles").innerHTML = `
     <div class="tile hero"><div class="k">Overall</div>

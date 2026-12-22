@@ -4,6 +4,8 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -133,6 +135,93 @@ class PanelTest(unittest.TestCase):
         self.assertTrue((dep / "index.js").exists())                                    # cleaning up removed the link only
         self.assertTrue((self.proj / "docs" / "progress.json").exists())
         self.assertNotIn("cmd", server.public(res))
+
+    # ---- a test run that hangs or fails must not eat the machine (21.12.2026: 263 orphaned compilers by morning)
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        try:                                              # a zombie waiting to be reaped is not running
+            return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return True
+
+    def gone(self, pid, wait=5.0):
+        end = time.time() + wait
+        while time.time() < end:
+            if not self.alive(pid):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_timeout_kills_the_whole_family_and_is_remembered(self):
+        pids, runs = self.tmp / "pids", self.tmp / "runs"
+        # the command starts a grandchild (as mise starts cargo, cargo starts rustc) and both go to sleep
+        hang = f"echo run >> {runs}; sh -c 'echo $$ >> {pids}; exec sleep 300' & echo $$ >> {pids}; sleep 300"
+        p = {**server.projects()["p"], "tests": ["sh", "-c", hang]}
+        server.TEST_TIMEOUT = 1
+        try:
+            started = time.time()
+            res = server.tests_info(p)
+            self.assertLess(time.time() - started, 15)
+            self.assertFalse(res["ok"])
+            self.assertIn("1 s", res["tail"])
+            family = [int(x) for x in pids.read_text().split()]
+            self.assertEqual(len(family), 2)
+            for pid in family:
+                self.assertTrue(self.gone(pid), f"process {pid} outlived the timeout")
+            again = server.tests_info(p)                    # same commit: the failure is remembered, nothing runs
+            self.assertEqual(again, res)
+            self.assertEqual(runs.read_text().count("run"), 1)
+            (self.proj / "new.txt").write_text("x")
+            self.commit("next")
+            server.tests_info(p)                            # a new commit earns a new try
+            self.assertEqual(runs.read_text().count("run"), 2)
+        finally:
+            server.TEST_TIMEOUT = 180
+
+    def test_stragglers_of_a_finished_run_are_killed_too(self):
+        pids = self.tmp / "pids"
+        p = {**server.projects()["p"], "tests": ["sh", "-c", f"sleep 300 & echo $! > {pids}; exit 0"]}
+        res = server.tests_info(p)
+        self.assertTrue(res["ok"])
+        self.assertTrue(self.gone(int(pids.read_text())))
+
+    def test_any_failure_is_remembered_for_the_commit(self):
+        p = {**server.projects()["p"], "tests": ["no-such-program-for-the-panel"]}
+        calls = []
+        real = server.run_group
+        server.run_group = lambda *a, **k: (calls.append(1), real(*a, **k))[1]
+        try:
+            res = server.tests_info(p)
+            self.assertFalse(res["ok"])
+            self.assertIn("could not start", res["tail"])
+            self.assertEqual(server.tests_info(p), res)
+            self.assertEqual(len(calls), 1)
+        finally:
+            server.run_group = real
+
+    def test_one_run_at_a_time_for_the_whole_panel(self):
+        other = self.tmp / "other"
+        shutil.copytree(self.proj, other)
+        mark = self.tmp / "mark"
+        slow = {**server.projects()["p"], "tests": ["sh", "-c", f"echo slow >> {mark}; sleep 1.5"]}
+        quick = {**server.projects()["p"], "id": "q", "path": other, "tests": ["sh", "-c", f"echo quick >> {mark}"]}
+        t = threading.Thread(target=server.tests_info, args=(slow,))
+        t.start()
+        time.sleep(0.5)
+        started = time.time()
+        waiting = server.tests_info(quick)
+        self.assertLess(time.time() - started, 0.5)         # the page is not held up by another project's tests
+        self.assertTrue(waiting["pending"])
+        self.assertEqual(mark.read_text().split(), ["slow"])
+        self.assertTrue(server.tests_info(slow)["pending"]) # nor is a second run of the same tests started
+        t.join()
+        self.assertTrue(server.tests_info(quick)["ok"])
+        self.assertEqual(mark.read_text().split(), ["slow", "quick"])
+        self.assertTrue(server.tests_info(slow)["ok"])
+        self.assertEqual(mark.read_text().split(), ["slow", "quick"])
 
 
 if __name__ == "__main__":
