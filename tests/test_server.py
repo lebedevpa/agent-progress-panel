@@ -94,6 +94,84 @@ class PanelTest(unittest.TestCase):
         tasks = self.plan_with([{"id": "b", "title": "B", "owner": "codex", "status": "todo", "auto": "file:out/b.txt"}], require_review=True)
         self.assertEqual((tasks["b"]["status"], tasks["b"].get("unreviewed")), ("done", True))
 
+    def test_a_task_in_review_stays_in_review_whatever_auto_says(self):
+        (self.proj / "out").mkdir()
+        (self.proj / "out" / "b.txt").write_text("x")
+        tasks = [{"id": "f", "title": "F", "owner": "claude", "status": "review", "auto": "file:out/b.txt"},
+                 {"id": "d", "title": "D", "owner": "claude", "status": "review", "auto": "deployed"},
+                 {"id": "plain", "title": "P", "owner": "claude", "status": "todo", "auto": "file:out/b.txt"}]
+        (self.proj / "docs" / "progress.json").write_text(json.dumps({"stages": [{"id": "s", "title": "S", "tasks": tasks}]}), encoding="utf-8")
+        for setting in (False, True):
+            got = {t["id"]: t for t in server.plan_info({"id": "p", "path": self.proj, "require_review": setting}, {"deployed": True})["stages"][0]["tasks"]}
+            self.assertEqual([got[k]["status"] for k in ("f", "d", "plain")], ["review", "review", "done"], setting)
+            self.assertFalse(got["f"].get("unreviewed") or got["d"].get("unreviewed"), "a task in review is not 'closed without review'")
+        o = dict(self.plan_with(tasks) and server.overview()[0])
+        self.assertEqual((o["done"], o["total"], o["review"]), (1, 3, 2), "not 100% while two tasks wait for review")
+
+    def test_only_a_non_empty_string_names_a_reviewer(self):
+        junk = [True, 4, {"name": "codex"}, ["claude"], ["codex"], "", "   ", None, 0, False]
+        tasks = [{"id": f"t{n}", "title": "T", "owner": "claude", "status": "done", "reviewed_by": v} for n, v in enumerate(junk)]
+        tasks += [{"id": f"r{n}", "title": "R", "owner": "claude", "status": "review", "reviewer": v} for n, v in enumerate(junk)]
+        tasks += [{"id": "ok", "title": "OK", "owner": "claude", "status": "done", "reviewed_by": "  Codex "},
+                  {"id": "ok2", "title": "OK", "owner": "claude", "status": "review", "reviewer": " codex "}]
+        got = self.plan_with(tasks, require_review=True)
+        for n in range(len(junk)):
+            self.assertIs(got[f"t{n}"].get("unreviewed"), True, junk[n])       # junk does not take the mark off
+            self.assertNotIn("reviewed_by", got[f"t{n}"], junk[n])             # and never reaches the page
+            self.assertNotIn("reviewer", got[f"r{n}"], junk[n])
+        self.assertEqual((got["ok"]["reviewed_by"], got["ok"].get("unreviewed"), got["ok2"]["reviewer"]), ("Codex", None, "codex"))
+        page = (ROOT / "index.html").read_text(encoding="utf-8")
+        self.assertIn('named(x.reviewed_by)', page)
+        self.assertIn('named(x.reviewer)', page)
+
+    def test_a_crooked_plan_breaks_neither_its_project_nor_the_others(self):
+        good = self.tmp / "good"
+        (good / "docs").mkdir(parents=True)
+        (good / "docs" / "progress.json").write_text(json.dumps({"stages": [{"id": "s", "title": "S", "tasks": [{"id": "a", "title": "A", "owner": "claude", "status": "done"}]}]}), encoding="utf-8")
+        crooked = [
+            {"stages": [{"id": "s", "title": "S", "tasks": [{"id": "a", "title": "A", "owner": "claude", "status": "done", "auto": None}]}]},
+            {"stages": [{"id": "s", "title": "S", "tasks": [{"id": "a", "title": "A", "owner": "claude", "status": "todo"}]}], "questions": 1},
+            {"stages": [{"id": 7, "title": 2026, "tasks": [{"id": "a", "title": 5, "owner": 3, "status": None, "auto": 9}]}], "questions": [1, "x", {"text": 8}]},
+            {"stages": "soon", "questions": {"text": "?"}},
+            {"stages": [{"id": "s", "title": None, "tasks": "later"}, 5, None]},
+        ]
+        for n, plan in enumerate(crooked):
+            (self.proj / "docs" / "progress.json").write_text(json.dumps(plan), encoding="utf-8")
+            cfg = {"projects": [{"id": "p", "title": "P", "root": "proj"}, {"id": "g", "title": "G", "root": "good"}]}
+            (self.tmp / "projects.json").write_text(json.dumps(cfg), encoding="utf-8")
+            server._cache.clear()
+            got = server.status("p")["plan"]
+            self.assertIsInstance(got, dict, n)
+            self.assertNotIn("error", got, f"plan {n} is shown, not hidden: {got}")
+            for st in got["stages"]:
+                self.assertIsInstance(st["title"], str, n)                     # the page calls .replace on it
+                for t in st["tasks"]:
+                    self.assertTrue(all(isinstance(t[k], str) for k in ("title", "owner", "status")), (n, t))
+            self.assertTrue(all(isinstance(q, dict) and isinstance(q["text"], str) for q in got["questions"]), n)
+            over = {o["id"]: o for o in server.overview()}
+            self.assertEqual((over["g"]["done"], over["g"]["total"]), (1, 1), f"plan {n} hid the other project")
+            self.assertIn("p", over)
+        # the three reported ones, by what they used to do
+        (self.proj / "docs" / "progress.json").write_text(json.dumps(crooked[0]), encoding="utf-8"); server._cache.clear()
+        self.assertEqual(server.status("p")["plan"]["stages"][0]["tasks"][0]["status"], "done")          # auto: null hid the plan
+        (self.proj / "docs" / "progress.json").write_text(json.dumps(crooked[2]), encoding="utf-8"); server._cache.clear()
+        st = server.status("p")["plan"]["stages"][0]
+        self.assertEqual((st["title"], st["tasks"][0]["title"], st["tasks"][0]["status"]), ("2026", "5", "todo"))   # a number for a title
+
+    def test_overview_survives_a_project_that_cannot_be_summed_up(self):
+        cfg = {"projects": [{"id": "p", "title": "P", "root": "proj"}, {"id": "q", "title": "Q", "root": "proj"}]}
+        (self.tmp / "projects.json").write_text(json.dumps(cfg), encoding="utf-8")
+        server._cache.clear()
+        real = server.summary
+        def flaky(pid, p):
+            if pid == "p": raise TypeError("boom")
+            return real(pid, p)
+        server.summary = flaky
+        try: over = {o["id"]: o for o in server.overview()}
+        finally: server.summary = real
+        self.assertTrue(over["p"]["broken"])
+        self.assertEqual(over["q"]["total"], 3)
+
     def test_the_page_knows_the_new_status(self):
         page = (ROOT / "index.html").read_text(encoding="utf-8")
         for piece in ('review:  ["?", "in review"]', ".st-review", "closed without review", "waits for", "reviewed by"):
@@ -198,7 +276,7 @@ class PanelTest(unittest.TestCase):
         except ProcessLookupError:
             return False
         try:                                              # a zombie waiting to be reaped is not running
-            return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
         except OSError:
             return True
 

@@ -139,10 +139,12 @@ const ST = {
   review:  ["?", "in review"],
 };
 const who = n => OWNER[n] || n;
+// The server passes reviewer and reviewed_by only as non-empty text; anything else in the plan names nobody.
+const named = v => typeof v === "string" && v.trim() ? v.trim() : "";
 // Done by one agent, waits for another to check it. Not counted as done until the reviewer closes it.
-const reviewLine = x => x.status === "review" ? `<span class="note">done by ${esc(who(x.owner))}, waits for ${x.reviewer ? "review by " + esc(who(x.reviewer)) : "another agent to review"}</span>`
+const reviewLine = x => x.status === "review" ? `<span class="note">done by ${esc(who(x.owner))}, waits for ${named(x.reviewer) ? "review by " + esc(who(named(x.reviewer))) : "another agent to review"}</span>`
   : x.unreviewed ? `<span class="note soft" title="reviewed_by is empty or names the owner">closed without review</span>`
-  : x.status === "done" && x.reviewed_by ? `<span class="note">reviewed by ${esc(who(x.reviewed_by))}</span>` : "";
+  : x.status === "done" && named(x.reviewed_by) ? `<span class="note">reviewed by ${esc(who(named(x.reviewed_by)))}</span>` : "";
 const AG = { working: "working", idle: "idle", done: "finished", blocked: "needs approval", unknown: "unknown", absent: "not running" };
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const mins = m => m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${Math.floor(m / 1440)} days`;

@@ -250,19 +250,38 @@ def inside(root, rel):
     path = (root / rel).resolve()
     return path.exists() and (path == root or root in path.parents)
 
+def text(v, default=""):
+    """A plan is written by agents and may hold anything. On the page a title, a name or a status is text."""
+    if isinstance(v, str): return v
+    return default if v is None or isinstance(v, (dict, list, bool)) else str(v)
+
+def name(v):
+    """A person or agent named in a plan: a non-empty string, spaces around it cut. Anything else names nobody."""
+    return v.strip() if isinstance(v, str) else ""
+
 def plan_info(p, site):
     f = p["path"] / "docs" / "progress.json"
     if not inside(p["path"], "docs/progress.json"): return None
     plan = json.loads(f.read_text(encoding="utf-8"))
     if not isinstance(plan, dict): return None
-    plan["stages"] = [st for st in (plan.get("stages") or []) if isinstance(st, dict)]
-    for st in plan["stages"]: st["tasks"] = [t for t in (st.get("tasks") or []) if isinstance(t, dict)]
-    plan["questions"] = plan.get("questions") or []
-    for st in plan.get("stages", []):
-        for t in st.get("tasks", []):
-            auto = t.get("auto", "")
-            if auto.startswith("file:") and inside(p["path"], auto[5:]): t["status"] = "done"
-            elif auto == "deployed" and isinstance(site, dict) and site.get("deployed"): t["status"] = "done"
+    plan["stages"] = [st for st in (plan.get("stages") if isinstance(plan.get("stages"), list) else []) if isinstance(st, dict)]
+    for n, st in enumerate(plan["stages"]):
+        st["id"], st["title"] = text(st.get("id"), f"stage-{n + 1}"), text(st.get("title")) or f"Stage {n + 1}"
+        st["tasks"] = [t for t in (st.get("tasks") if isinstance(st.get("tasks"), list) else []) if isinstance(t, dict)]
+    qs = plan.get("questions") if isinstance(plan.get("questions"), list) else []
+    plan["questions"] = [{**q, "stage": text(q.get("stage")), "text": text(q.get("text"))} for q in qs if isinstance(q, dict)]
+    for st in plan["stages"]:
+        for t in st["tasks"]:
+            t["title"], t["owner"], t["status"] = text(t.get("title")), text(t.get("owner")), text(t.get("status"), "todo") or "todo"
+            for key in ("reviewed_by", "reviewer"):
+                if name(t.get(key)): t[key] = name(t[key])
+                else: t.pop(key, None)
+            auto = t.get("auto") if isinstance(t.get("auto"), str) else ""
+            # A task its owner put into review stays there until the reviewer decides: a file that exists or a site
+            # that is deployed says the work is done, not that somebody else looked at it.
+            if t["status"] != "review":
+                if auto.startswith("file:") and inside(p["path"], auto[5:]): t["status"] = "done"
+                elif auto == "deployed" and isinstance(site, dict) and site.get("deployed"): t["status"] = "done"
             t.pop("unreviewed", None)
             if p.get("require_review") is True and unreviewed(t): t["unreviewed"] = True
     return plan
@@ -270,7 +289,7 @@ def plan_info(p, site):
 def unreviewed(t):
     """A finished task nobody else looked at: no reviewed_by, or the owner named themselves. The human's own tasks
     are not marked: there is nobody above the human to review them. The panel only shows this, it forbids nothing."""
-    by, owner = str(t.get("reviewed_by") or "").strip().lower(), str(t.get("owner") or "").strip().lower()
+    by, owner = name(t.get("reviewed_by")).lower(), name(t.get("owner")).lower()
     return t.get("status") == "done" and owner != "human" and (not by or by == owner)
 
 def status(pid):
@@ -288,18 +307,26 @@ def public(tests):
 def overview():
     out = []
     for pid, p in projects().items():
-        plan = cached("plan:" + pid, 3, lambda: plan_info(p, (_cache.get("site:" + pid) or (0, None))[1]))
-        tasks = [t for st in (plan or {}).get("stages", []) for t in st.get("tasks", [])] if isinstance(plan, dict) else []
-        ag = cached("agents:" + pid, 4, lambda: agents_info(p))
-        g = cached("git:" + pid, 4, lambda: git_info(p))
-        out.append({"id": pid, "title": p["title"], "has_plan": bool(tasks), "done": sum(t.get("status") == "done" for t in tasks), "total": len(tasks),
-                    "waiting": sum(t.get("status") == "waiting" for t in tasks) + len((plan or {}).get("questions", []) if isinstance(plan, dict) else []),
-                    "review": sum(t.get("status") == "review" for t in tasks), "unreviewed": sum(bool(t.get("unreviewed")) for t in tasks),
-                    "working": sum(a.get("status") == "working" for a in ag) if isinstance(ag, list) else 0,
-                    "uncommitted": g.get("uncommitted", 0) if isinstance(g, dict) else 0,
-                    "plan_stale": bool(g.get("plan_stale")) if isinstance(g, dict) else False,
-                    "too_quiet": sum(bool(a.get("too_quiet")) for a in ag) if isinstance(ag, list) else 0})
+        try: out.append(summary(pid, p))
+        except Exception:                                    # one project with a broken plan must not hide the others
+            out.append({"id": pid, "title": text(p.get("title"), pid), "has_plan": False, "done": 0, "total": 0, "waiting": 0, "review": 0,
+                        "unreviewed": 0, "working": 0, "uncommitted": 0, "plan_stale": False, "too_quiet": 0, "broken": True})
     return out
+
+def summary(pid, p):
+    plan = cached("plan:" + pid, 3, lambda: plan_info(p, (_cache.get("site:" + pid) or (0, None))[1]))
+    stages = plan.get("stages") if isinstance(plan, dict) and isinstance(plan.get("stages"), list) else []
+    tasks = [t for st in stages for t in st.get("tasks", [])]
+    questions = plan.get("questions") if isinstance(plan, dict) and isinstance(plan.get("questions"), list) else []
+    ag = cached("agents:" + pid, 4, lambda: agents_info(p))
+    g = cached("git:" + pid, 4, lambda: git_info(p))
+    return {"id": pid, "title": p["title"], "has_plan": bool(tasks), "done": sum(t.get("status") == "done" for t in tasks), "total": len(tasks),
+            "waiting": sum(t.get("status") == "waiting" for t in tasks) + len(questions),
+            "review": sum(t.get("status") == "review" for t in tasks), "unreviewed": sum(bool(t.get("unreviewed")) for t in tasks),
+            "working": sum(a.get("status") == "working" for a in ag) if isinstance(ag, list) else 0,
+            "uncommitted": g.get("uncommitted", 0) if isinstance(g, dict) else 0,
+            "plan_stale": bool(g.get("plan_stale")) if isinstance(g, dict) else False,
+            "too_quiet": sum(bool(a.get("too_quiet")) for a in ag) if isinstance(ag, list) else 0}
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
