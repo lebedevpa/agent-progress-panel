@@ -55,6 +55,10 @@
   .st-todo .ic { border: 2px solid var(--line); }
   .st-waiting .ic { background: var(--warn); color: #0b0b0b; }
   .st-blocked .ic { background: var(--crit); color: #fff; }
+  .st-review .ic { border: 2px solid var(--accent); color: var(--accent); }
+  .st-review .lbl { color: var(--ink); font-weight: 600; }
+  .note { display: block; font-size: 12px; color: var(--ink2); margin-top: 2px; }
+  .note.soft { color: var(--warn); }
   .lbl { font-size: 12px; color: var(--ink2); }
   .st-doing .lbl { color: var(--accent); font-weight: 600; }
   .st-waiting .lbl { font-weight: 600; color: var(--ink); }
@@ -132,7 +136,13 @@ const ST = {
   todo:    ["",  "to do"],
   waiting: ["…", "waiting for you"],
   blocked: ["!", "blocked"],
+  review:  ["?", "in review"],
 };
+const who = n => OWNER[n] || n;
+// Done by one agent, waits for another to check it. Not counted as done until the reviewer closes it.
+const reviewLine = x => x.status === "review" ? `<span class="note">done by ${esc(who(x.owner))}, waits for ${x.reviewer ? "review by " + esc(who(x.reviewer)) : "another agent to review"}</span>`
+  : x.unreviewed ? `<span class="note soft" title="reviewed_by is empty or names the owner">closed without review</span>`
+  : x.status === "done" && x.reviewed_by ? `<span class="note">reviewed by ${esc(who(x.reviewed_by))}</span>` : "";
 const AG = { working: "working", idle: "idle", done: "finished", blocked: "needs approval", unknown: "unknown", absent: "not running" };
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const mins = m => m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${Math.floor(m / 1440)} days`;
@@ -148,6 +158,7 @@ function render(d) {
   const stages = plan.stages;
   const all = stages.flatMap(s => s.tasks);
   const done = all.filter(t => t.status === "done").length;
+  const inReview = all.filter(t => t.status === "review").length, noReview = all.filter(t => t.unreviewed).length;
   const current = stages.find(s => s.tasks.some(t => t.status !== "done")) || stages[stages.length - 1];
 
   const g = d.git || {}, t = d.tests || {}, s = d.site || {};
@@ -163,7 +174,7 @@ function render(d) {
   document.getElementById("tiles").innerHTML = `
     <div class="tile hero"><div class="k">Overall</div>
       <div class="v">${all.length ? pct(done, all.length) + "%" : "—"}</div>
-      <div class="s">${done} of ${all.length} tasks done</div>
+      <div class="s">${done} of ${all.length} tasks done${inReview ? ` · ${inReview} in review` : ""}${noReview ? ` · <span title="done, but reviewed_by is empty or names the owner">${noReview} closed without review</span>` : ""}</div>
       <div class="bar"><b style="width:${pct(done, all.length)}%"></b></div>
       ${d.plan && g.plan_stale ? `<div class="s" style="margin-top:8px"><span class="alert" title="docs/progress.json has not changed since then">plan not updated for ${g.plan_lag} commits</span></div>` : ""}</div>
     <div class="tile"><div class="k">Now</div><div class="v" title="${esc(current.title)}">${esc(current.title.replace(/^(Stage|Этап) \d+\.\s*/, ""))}</div>
@@ -182,7 +193,7 @@ function render(d) {
       <ul class="tasks">${st.tasks.map(x => {
         const [ic, lb] = ST[x.status] || ST.todo;
         return `<li class="st-${esc(x.status)}"><span class="ic">${ic}</span>
-          <span class="t">${esc(x.title)}<span class="chip">${esc(OWNER[x.owner] || x.owner)}</span></span>
+          <span class="t">${esc(x.title)}<span class="chip">${esc(who(x.owner))}</span>${reviewLine(x)}</span>
           <span class="lbl">${lb}</span></li>`;
       }).join("")}</ul></div>`;
   }).join("");

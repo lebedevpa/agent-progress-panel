@@ -1,5 +1,5 @@
 {
-  "note": "Copy to projects.json and list your projects. root: the project folder (relative paths are relative to this file). Optional per project: agents (herdr agent names), tests (command run on a clean copy of HEAD), site (url + check: up | hash | commit).",
+  "note": "Copy to projects.json and list your projects. root: the project folder (relative paths are relative to this file). Optional per project: agents (herdr agent names), tests (command run on a clean copy of HEAD), site (url + check: up | hash | commit), require_review (true: mark tasks closed without another agent's review).",
   "projects": [
     {
       "id": "panel",

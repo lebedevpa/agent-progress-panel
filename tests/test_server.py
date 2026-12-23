@@ -46,6 +46,61 @@ class PanelTest(unittest.TestCase):
         o = server.overview()[0]
         self.assertEqual((o["done"], o["total"], o["waiting"]), (1, 3, 2))  # 1 waiting task + 1 question
 
+    def plan_with(self, tasks, **project):
+        plan = {"stages": [{"id": "s1", "title": "Stage 1", "tasks": tasks}]}
+        (self.proj / "docs" / "progress.json").write_text(json.dumps(plan), encoding="utf-8")
+        cfg = {"projects": [{"id": "p", "title": "P", "root": "proj", **project}]}
+        (self.tmp / "projects.json").write_text(json.dumps(cfg), encoding="utf-8")
+        server._cache.clear()
+        return {t["id"]: t for t in server.status("p")["plan"]["stages"][0]["tasks"]}
+
+    REVIEW = [
+        {"id": "made", "title": "Made, waits for a check", "owner": "claude", "status": "review", "reviewer": "codex"},
+        {"id": "checked", "title": "Checked by another agent", "owner": "claude", "status": "done", "reviewed_by": "codex"},
+        {"id": "alone", "title": "Closed by its own author", "owner": "claude", "status": "done"},
+        {"id": "self", "title": "Author named as reviewer", "owner": "Claude", "status": "done", "reviewed_by": " claude "},
+        {"id": "human", "title": "The human's own task", "owner": "human", "status": "done"},
+        {"id": "next", "title": "Not started", "owner": "codex", "status": "todo"}]
+
+    def test_review_is_not_done(self):
+        tasks = self.plan_with(self.REVIEW)
+        self.assertEqual(tasks["made"]["status"], "review")
+        o = server.overview()[0]
+        self.assertEqual((o["done"], o["total"], o["review"]), (4, 6, 1))    # the task in review is not among the done
+
+    def test_old_plans_are_not_marked_unless_the_project_asks(self):
+        for setting in ({}, {"require_review": False}, {"require_review": "yes"}):
+            tasks = self.plan_with(self.REVIEW, **setting)
+            self.assertFalse(any("unreviewed" in t for t in tasks.values()), setting)
+            self.assertEqual(server.overview()[0]["unreviewed"], 0)
+
+    def test_closed_without_review_is_marked_when_the_project_asks(self):
+        tasks = self.plan_with(self.REVIEW, require_review=True)
+        self.assertEqual(sorted(k for k, t in tasks.items() if t.get("unreviewed")), ["alone", "self"])
+        self.assertEqual(server.overview()[0]["unreviewed"], 2)
+        self.assertEqual(server.overview()[0]["done"], 4, "the mark is only a mark: the tasks still count as done")
+
+    def test_a_plan_cannot_set_the_mark_or_clear_it_by_itself(self):
+        forged = [{"id": "a", "title": "A", "owner": "claude", "status": "done", "reviewed_by": "codex", "unreviewed": True},
+                  {"id": "b", "title": "B", "owner": "claude", "status": "done", "unreviewed": False}]
+        self.assertNotIn("unreviewed", self.plan_with(forged)["a"])
+        tasks = self.plan_with(forged, require_review=True)
+        self.assertNotIn("unreviewed", tasks["a"])
+        self.assertIs(tasks["b"]["unreviewed"], True)
+
+    def test_a_task_finished_by_a_file_is_marked_too(self):
+        (self.proj / "out").mkdir()
+        (self.proj / "out" / "b.txt").write_text("x")
+        tasks = self.plan_with([{"id": "b", "title": "B", "owner": "codex", "status": "todo", "auto": "file:out/b.txt"}], require_review=True)
+        self.assertEqual((tasks["b"]["status"], tasks["b"].get("unreviewed")), ("done", True))
+
+    def test_the_page_knows_the_new_status(self):
+        page = (ROOT / "index.html").read_text(encoding="utf-8")
+        for piece in ('review:  ["?", "in review"]', ".st-review", "closed without review", "waits for", "reviewed by"):
+            self.assertIn(piece, page)
+        # the percent counts only done
+        self.assertIn('all.filter(t => t.status === "done").length', page)
+
     def test_auto_file_marks_done(self):
         (self.proj / "out").mkdir()
         (self.proj / "out" / "b.txt").write_text("x")
@@ -59,7 +114,7 @@ class PanelTest(unittest.TestCase):
         cfg = json.loads((ROOT / "projects.example.json").read_text(encoding="utf-8"))
         self.assertTrue(cfg["projects"])
         plan = json.loads((ROOT / "docs" / "progress.json").read_text(encoding="utf-8"))
-        self.assertTrue(all(t["status"] in {"done", "doing", "todo", "waiting", "blocked"} for s in plan["stages"] for t in s["tasks"]))
+        self.assertTrue(all(t["status"] in {"done", "doing", "todo", "waiting", "blocked", "review"} for s in plan["stages"] for t in s["tasks"]))
 
     def test_auto_file_cannot_point_outside(self):
         plan = json.loads((self.proj / "docs" / "progress.json").read_text(encoding="utf-8"))

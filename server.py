@@ -263,7 +263,15 @@ def plan_info(p, site):
             auto = t.get("auto", "")
             if auto.startswith("file:") and inside(p["path"], auto[5:]): t["status"] = "done"
             elif auto == "deployed" and isinstance(site, dict) and site.get("deployed"): t["status"] = "done"
+            t.pop("unreviewed", None)
+            if p.get("require_review") is True and unreviewed(t): t["unreviewed"] = True
     return plan
+
+def unreviewed(t):
+    """A finished task nobody else looked at: no reviewed_by, or the owner named themselves. The human's own tasks
+    are not marked: there is nobody above the human to review them. The panel only shows this, it forbids nothing."""
+    by, owner = str(t.get("reviewed_by") or "").strip().lower(), str(t.get("owner") or "").strip().lower()
+    return t.get("status") == "done" and owner != "human" and (not by or by == owner)
 
 def status(pid):
     p = projects().get(pid)
@@ -286,6 +294,7 @@ def overview():
         g = cached("git:" + pid, 4, lambda: git_info(p))
         out.append({"id": pid, "title": p["title"], "has_plan": bool(tasks), "done": sum(t.get("status") == "done" for t in tasks), "total": len(tasks),
                     "waiting": sum(t.get("status") == "waiting" for t in tasks) + len((plan or {}).get("questions", []) if isinstance(plan, dict) else []),
+                    "review": sum(t.get("status") == "review" for t in tasks), "unreviewed": sum(bool(t.get("unreviewed")) for t in tasks),
                     "working": sum(a.get("status") == "working" for a in ag) if isinstance(ag, list) else 0,
                     "uncommitted": g.get("uncommitted", 0) if isinstance(g, dict) else 0,
                     "plan_stale": bool(g.get("plan_stale")) if isinstance(g, dict) else False,

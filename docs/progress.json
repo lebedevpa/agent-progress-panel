@@ -1,6 +1,6 @@
 {
-  "updated": "2026-12-21",
-  "note": "Plan of this repository, shown by the panel itself. Statuses: done, doing, todo, waiting (waits for the human), blocked.",
+  "updated": "2026-12-23",
+  "note": "Plan of this repository, shown by the panel itself. Statuses: done, doing, todo, waiting (waits for the human), blocked, review (done, waits for another agent to check).",
   "stages": [
     {"id": "s1", "title": "Stage 1. Panel", "tasks": [
       {"id": "s1-server", "title": "Server: plan, git, tests, site, herdr agents", "owner": "claude", "status": "done"},
@@ -16,8 +16,11 @@
       {"id": "s3-lag", "title": "Mark a plan that is behind the commits", "owner": "claude", "status": "done"},
       {"id": "s3-deps", "title": "Link node_modules into the clean test copy", "owner": "claude", "status": "done"}
     ]},
-    {"id": "s4", "title": "Stage 4. Ideas", "tasks": [
-      {"id": "s4-tmux", "title": "Agent status without herdr (tmux, plain process list)", "owner": "agent", "status": "todo"}
+    {"id": "s4", "title": "Stage 4. Review before done", "tasks": [
+      {"id": "s4-review", "title": "Status review, reviewed_by and the mark for tasks closed without review", "owner": "claude", "status": "review", "reviewer": "codex"}
+    ]},
+    {"id": "s5", "title": "Stage 5. Ideas", "tasks": [
+      {"id": "s5-tmux", "title": "Agent status without herdr (tmux, plain process list)", "owner": "agent", "status": "todo"}
     ]}
   ],
   "questions": []
